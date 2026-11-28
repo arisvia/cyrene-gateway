@@ -1,6 +1,6 @@
 import { type Component, Show, createSignal, createEffect } from 'solid-js'
 import { CyreneLogo } from './CyreneLogo'
-import { IconSparkles } from './icons'
+import { IconSparkles } from 'cyrene-ui'
 interface ProviderIconProps {
   provider: string
   name?: string

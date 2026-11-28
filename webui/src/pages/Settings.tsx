@@ -5,12 +5,12 @@ import AppearancePanel from '@/components/settings/AppearancePanel'
 import { useSystemOps } from '@/stores/systemOps'
 import SystemOpsPanel from '@/components/settings/SystemOps'
 import {
-  Card, Badge, Button, IconButton, Input, Select, Toggle, Field, Empty, PageHeader, SegmentedControl, StatusPulse, TabTransition, Skeleton, LoadState, confirm,
+  Card, Badge, Button, IconButton, Input, Select, Switch as UISwitch, FormField, Empty, PageHeader, Segmented, StatusDot, TabTransition, Skeleton, AsyncState, modal,
   IconLock, IconKey, IconZap, IconSparkles, IconInfo,
   IconRotateCcw,
-} from '@/components/ui'
+  useToast,
+} from 'cyrene-ui'
 import { formatUptime, formatVersion, formatBytes, uptimeUnitsFor } from '@/lib/format'
-import { useToast } from '@/lib/toast'
 import { api, apiPost } from '@/lib/api'
 import { useI18n } from '@/i18n'
 
@@ -155,7 +155,7 @@ const Settings: Component = () => {
   }
 
   async function handleClearCache() {
-    const ok = await confirm({
+    const ok = await modal.confirm({
       title: t('settings.cache.clearConfirmTitle'),
       message: t('settings.cache.clearConfirmMessage'),
       variant: 'danger',
@@ -202,7 +202,7 @@ const Settings: Component = () => {
         actions={
           <Show when={activeTab() === 'gateway'}>
             <div class="flex items-center gap-1.5 text-xs text-faint">
-              <StatusPulse status={saving() ? 'idle' : 'active'} tone={saving() ? 'amber' : 'green'} size="xs" />
+              <StatusDot status={saving() ? 'idle' : 'active'} tone={saving() ? 'amber' : 'green'} size="xs" />
               <span>{saving() ? t('common.saving') : t('common.saved')}</span>
             </div>
           </Show>
@@ -211,7 +211,7 @@ const Settings: Component = () => {
 
       {/* 紧凑型吸顶分类切换器 */}
       <div class="sticky top-17 z-20 glass-panel py-2.5 rounded-2xl px-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 transition-all">
-        <SegmentedControl
+        <Segmented
           class="shrink-0"
           options={[
             { value: 'gateway', label: t('settings.tabs.gateway') },
@@ -249,7 +249,7 @@ const Settings: Component = () => {
         {tab => (
           <Switch>
             <Match when={tab === 'gateway'}>
-              <LoadState ready={initialized()} error={store.loadErrors.settings} onRetry={() => store.loadSettings()} fallback={
+              <AsyncState ready={initialized()} error={store.loadErrors.settings} onRetry={() => store.loadSettings()} fallback={
                 <div class="space-y-3.5">
                   <For each={[0, 1, 2]}>{() => <Card class="p-5 space-y-4"><Skeleton class="h-5 w-32" /><Skeleton class="h-32 w-full" /></Card>}</For>
                 </div>
@@ -269,7 +269,7 @@ const Settings: Component = () => {
           </div>
           <div class="p-4 rounded-xl bg-surface-inset space-y-4">
             <div class="flex items-start justify-between gap-4">
-              <Field
+              <FormField
                 label={t('settings.access.requireLogin')}
                 hint={
                   store.isWan()
@@ -280,8 +280,8 @@ const Settings: Component = () => {
                 }
               >
                 <span />
-              </Field>
-              <Toggle
+              </FormField>
+              <UISwitch
                 ariaLabel={t('settings.access.requireLogin')}
                 checked={store.isWan() || !!store.settings().requireLogin}
                 disabled={store.isWan() || !hasPw()}
@@ -297,10 +297,10 @@ const Settings: Component = () => {
             </div>
 
             <div class="flex items-start justify-between gap-4 pt-3 border-t border-subtle/50">
-              <Field label={t('settings.access.requireApiKey')} hint={t('settings.access.requireApiKeyHint')}>
+              <FormField label={t('settings.access.requireApiKey')} hint={t('settings.access.requireApiKeyHint')}>
                 <span />
-              </Field>
-              <Toggle
+              </FormField>
+              <UISwitch
                 ariaLabel={t('settings.access.requireApiKey')}
                 checked={!!store.settings().requireApiKey}
                 onChange={v => updateSetting({ requireApiKey: v })}
@@ -308,14 +308,14 @@ const Settings: Component = () => {
             </div>
 
             <div class="pt-3 border-t border-subtle/50">
-              <Field label={t('settings.access.rpmLimit')} hint={t('settings.access.rpmLimitHint')}>
+              <FormField label={t('settings.access.rpmLimit')} hint={t('settings.access.rpmLimitHint')}>
                 <Input
                   type="number"
                   class="w-full! sm:w-36! mt-1"
                   value={String(store.settings().apiKeyRpm ?? 0)}
                   onInput={v => updateSettingDebounced('apiKeyRpm', Number(v) || 0)}
                 />
-              </Field>
+              </FormField>
             </div>
           </div>
         </Card>
@@ -332,7 +332,7 @@ const Settings: Component = () => {
             </Badge>
           </div>
           <div class="p-4 rounded-xl bg-surface-inset min-w-0">
-            <Field label={t('settings.access.changePassword')} hint={t('settings.access.pwHelpText')}>
+            <FormField label={t('settings.access.changePassword')} hint={t('settings.access.pwHelpText')}>
               <div class="grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_auto] items-center gap-2.5 pt-1">
                 <Input
                   type="password"
@@ -350,7 +350,7 @@ const Settings: Component = () => {
                   {t('settings.updatePassword')}
                 </Button>
               </div>
-            </Field>
+            </FormField>
           </div>
         </Card>
 
@@ -421,10 +421,10 @@ const Settings: Component = () => {
           {/* 控制项 */}
           <div class="space-y-3.5">
             <div class="flex items-start justify-between gap-4">
-              <Field label={t('settings.cache.enabled')} hint={t('settings.cache.enabledHint')}>
+              <FormField label={t('settings.cache.enabled')} hint={t('settings.cache.enabledHint')}>
                 <span />
-              </Field>
-              <Toggle
+              </FormField>
+              <UISwitch
                 ariaLabel={t('settings.cache.enabled')}
                 checked={!!store.settings().responseCacheEnabled}
                 onChange={v => {
@@ -439,19 +439,19 @@ const Settings: Component = () => {
 
             <Show when={!!store.settings().responseCacheEnabled}>
               <div class="space-y-3 pt-3 border-t border-subtle/50">
-                <Field label={t('settings.cache.ttl')} hint={t('settings.cache.ttlHint')}>
+                <FormField label={t('settings.cache.ttl')} hint={t('settings.cache.ttlHint')}>
                   <Input
                     type="number"
                     class="w-full! sm:w-36! mt-1"
                     value={String(store.settings().responseCacheTTL ?? 3600)}
                     onInput={v => updateSettingDebounced('responseCacheTTL', Math.max(1, Number(v) || 3600))}
                   />
-                </Field>
+                </FormField>
                 <div class="flex items-start justify-between gap-4 pt-3 border-t border-subtle/50">
-                  <Field label={t('settings.cache.enableAllRequests')} hint={t('settings.cache.enableAllRequestsHint')}>
+                  <FormField label={t('settings.cache.enableAllRequests')} hint={t('settings.cache.enableAllRequestsHint')}>
                     <span />
-                  </Field>
-                  <Toggle
+                  </FormField>
+                  <UISwitch
                     ariaLabel={t('settings.cache.enableAllRequests')}
                     checked={!!store.settings().responseCacheAll}
                     onChange={v => updateSetting({ responseCacheAll: v })}
@@ -477,10 +477,10 @@ const Settings: Component = () => {
             {/* RTK 压缩 */}
             <div class="space-y-3">
               <div class="flex items-start justify-between gap-4">
-                <Field label={t('settings.tokenSaver.rtkTitle')} hint={t('settings.tokenSaver.rtkHint')}>
+                <FormField label={t('settings.tokenSaver.rtkTitle')} hint={t('settings.tokenSaver.rtkHint')}>
                   <span />
-                </Field>
-                <Toggle
+                </FormField>
+                <UISwitch
                   ariaLabel={t('settings.tokenSaver.rtkTitle')}
                   checked={!!store.settings().rtkEnabled}
                   onChange={v => {
@@ -494,14 +494,14 @@ const Settings: Component = () => {
               </div>
               <Show when={!!store.settings().rtkEnabled}>
                 <div class="pl-3 sm:pl-4 border-l-2 border-accent/40">
-                  <Field label={t('settings.tokenSaver.compressionLevel')} hint={t('settings.rtkLevelHint')}>
+                  <FormField label={t('settings.tokenSaver.compressionLevel')} hint={t('settings.rtkLevelHint')}>
                     <Select
                       value={VALID_RTK_LEVELS.has(String(store.settings().rtkLevel || 'aggressive')) ? String(store.settings().rtkLevel || 'aggressive') : 'aggressive'}
                       options={rtkOptions()}
                       onChange={v => updateSetting({ rtkLevel: v })}
                       class="w-full mt-1"
                     />
-                  </Field>
+                  </FormField>
                 </div>
               </Show>
             </div>
@@ -509,10 +509,10 @@ const Settings: Component = () => {
             {/* Caveman 极简表达 */}
             <div class="space-y-3 pt-3 border-t border-subtle/50">
               <div class="flex items-start justify-between gap-4">
-                <Field label={t('settings.tokenSaver.cavemanTitle')} hint={t('settings.tokenSaver.cavemanHint')}>
+                <FormField label={t('settings.tokenSaver.cavemanTitle')} hint={t('settings.tokenSaver.cavemanHint')}>
                   <span />
-                </Field>
-                <Toggle
+                </FormField>
+                <UISwitch
                   ariaLabel={t('settings.tokenSaver.cavemanTitle')}
                   checked={!!store.settings().cavemanEnabled}
                   onChange={v => {
@@ -526,14 +526,14 @@ const Settings: Component = () => {
               </div>
               <Show when={!!store.settings().cavemanEnabled}>
                 <div class="pl-3 sm:pl-4 border-l-2 border-accent/40">
-                  <Field label={t('settings.tokenSaver.compressionLevel')} hint={t('settings.cavemanHint')}>
+                  <FormField label={t('settings.tokenSaver.compressionLevel')} hint={t('settings.cavemanHint')}>
                     <Select
                       value={String(store.settings().cavemanLevel || 'lite')}
                       options={cavemanOptions()}
                       onChange={v => updateSetting({ cavemanLevel: v })}
                       class="w-full mt-1"
                     />
-                  </Field>
+                  </FormField>
                 </div>
               </Show>
             </div>
@@ -541,10 +541,10 @@ const Settings: Component = () => {
             {/* Ponytail 极简代码 */}
             <div class="space-y-3 pt-3 border-t border-subtle/50">
               <div class="flex items-start justify-between gap-4">
-                <Field label={t('settings.tokenSaver.ponytailTitle')} hint={t('settings.tokenSaver.ponytailHint')}>
+                <FormField label={t('settings.tokenSaver.ponytailTitle')} hint={t('settings.tokenSaver.ponytailHint')}>
                   <span />
-                </Field>
-                <Toggle
+                </FormField>
+                <UISwitch
                   ariaLabel={t('settings.tokenSaver.ponytailTitle')}
                   checked={!!store.settings().ponytailEnabled}
                   onChange={v => {
@@ -558,24 +558,24 @@ const Settings: Component = () => {
               </div>
               <Show when={!!store.settings().ponytailEnabled}>
                 <div class="pl-3 sm:pl-4 border-l-2 border-accent/40">
-                  <Field label={t('settings.tokenSaver.compressionLevel')} hint={t('settings.ponytailHint')}>
+                  <FormField label={t('settings.tokenSaver.compressionLevel')} hint={t('settings.ponytailHint')}>
                     <Select
                       value={String(store.settings().ponytailLevel || 'lite')}
                       options={ponytailOptions()}
                       onChange={v => updateSetting({ ponytailLevel: v })}
                       class="w-full mt-1"
                     />
-                  </Field>
+                  </FormField>
                 </div>
               </Show>
             </div>
 
             {/* 循环守卫 */}
             <div class="flex items-start justify-between gap-4 pt-3 border-t border-subtle/50">
-              <Field label={t('settings.tokenSaver.loopGuardTitle')} hint={t('settings.tokenSaver.loopGuardHint')}>
+              <FormField label={t('settings.tokenSaver.loopGuardTitle')} hint={t('settings.tokenSaver.loopGuardHint')}>
                 <span />
-              </Field>
-              <Toggle
+              </FormField>
+              <UISwitch
                 ariaLabel={t('settings.tokenSaver.loopGuardTitle')}
                 checked={!!store.settings().loopGuardEnabled}
                 onChange={v => updateSetting({ loopGuardEnabled: v })}
@@ -584,10 +584,10 @@ const Settings: Component = () => {
 
             {/* 自动提示词缓存打点 */}
             <div class="flex items-start justify-between gap-4 pt-3 border-t border-subtle/50">
-              <Field label={t('settings.tokenSaver.autoPromptCacheTitle')} hint={t('settings.tokenSaver.autoPromptCacheHint')}>
+              <FormField label={t('settings.tokenSaver.autoPromptCacheTitle')} hint={t('settings.tokenSaver.autoPromptCacheHint')}>
                 <span />
-              </Field>
-              <Toggle
+              </FormField>
+              <UISwitch
                 ariaLabel={t('settings.tokenSaver.autoPromptCacheTitle')}
                 checked={!!store.settings().autoPromptCache}
                 onChange={v => updateSetting({ autoPromptCache: v })}
@@ -598,12 +598,12 @@ const Settings: Component = () => {
           {/* 排除名单模块 */}
           <div class="pt-4 border-t border-subtle/50 space-y-3">
             <div>
-              <Field
+              <FormField
                 label={t('settings.tokenSaver.exclusionsTitle')}
                 hint={t('settings.tokenSaver.exclusionsHint')}
               >
                 <span />
-              </Field>
+              </FormField>
             </div>
 
             <div class="flex flex-wrap items-center gap-1.5 min-w-0 min-h-[38px] py-1">
@@ -677,7 +677,7 @@ const Settings: Component = () => {
           </div>
         </Card>
               </div>
-              </LoadState>
+              </AsyncState>
             </Match>
             <Match when={tab === 'appearance'}>
               <AppearancePanel />
@@ -709,7 +709,7 @@ const Settings: Component = () => {
           </div>
           <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-faint sm:justify-end">
             <div class="flex items-center gap-1 whitespace-nowrap">
-              <StatusPulse status={store.health().db === 'ok' ? 'active' : 'paused'} tone={store.health().db === 'ok' ? 'green' : 'amber'} size="xs" />
+              <StatusDot status={store.health().db === 'ok' ? 'active' : 'paused'} tone={store.health().db === 'ok' ? 'green' : 'amber'} size="xs" />
               <span>{t('common.database')}:</span>
               <span class="font-medium text-foreground">{store.health().db === 'ok' ? `${t('common.ready')} (WAL)` : t('common.checking')}</span>
             </div>

@@ -1,7 +1,8 @@
 import { createSignal, Show, type Component } from 'solid-js'
 import { useGatewayStore } from '@/stores/gateway'
 import { useI18n } from '@/i18n'
-import { CyreneLogo, Input, Button, Alert, IconLock } from '@/components/ui'
+import { Input, Button, Alert, IconLock } from 'cyrene-ui'
+import { CyreneLogo } from '@/components/ui'
 import { ThemeToggle, LanguageToggle } from './Sidebar'
 
 export const LoginModal: Component = () => {

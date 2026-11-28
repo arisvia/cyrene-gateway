@@ -12,9 +12,16 @@ vi.mock('@/lib/api', () => ({
 const toastSpy = vi.hoisted(() => ({
   toasts: () => [], success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn(), dismiss: vi.fn(), clear: vi.fn(),
 }))
-vi.mock('@/lib/toast', () => ({ toast: toastSpy, useToast: () => toastSpy }))
 const confirmMock = vi.hoisted(() => vi.fn(async () => true))
-vi.mock('@/lib/confirm', () => ({ confirm: confirmMock, alert: vi.fn(async () => true) }))
+vi.mock('cyrene-ui', async importOriginal => {
+  const actual = await importOriginal<typeof import('cyrene-ui')>()
+  return {
+    ...actual,
+    toast: toastSpy,
+    useToast: () => toastSpy,
+    modal: { ...actual.modal, confirm: confirmMock, alert: vi.fn(async () => true) },
+  }
+})
 
 const tick = () => new Promise(r => setTimeout(r, 30))
 

@@ -2,7 +2,6 @@ import { type Component, For, Show, Switch, Match, createSignal, createResource,
 import { A, useParams, useNavigate } from '@solidjs/router'
 import { useGatewayStore } from '@/stores/gateway'
 import { api, apiPost } from '@/lib/api'
-import { useToast } from '@/lib/toast'
 import { keyPlaceholder } from '@/lib/credentialHint'
 import { useOAuthFlow } from '@/lib/oauthFlow'
 import { useProviderModels } from '@/lib/providerModels'
@@ -12,7 +11,8 @@ import ModelMetaModal from '@/components/provider/ModelMetaModal'
 import OAuthFlowModal from '@/components/provider/OAuthFlowModal'
 import { useI18n } from '@/i18n'
 import type { Provider } from '@/types/domain'
-import { Card, Badge, AuthBadge, Button, IconButton, Input, Textarea, Toggle, Field, Empty, Skeleton, Select, Modal, Alert, PageHeader, SegmentedControl, ProviderAvatar, IconBulb, IconCheck, IconClose, IconGift, confirm, TabTransition } from '@/components/ui'
+import { Card, Badge, Button, IconButton, Input, Textarea, Switch as UISwitch, FormField, Empty, Skeleton, Select, Modal, Alert, PageHeader, Segmented, IconBulb, IconCheck, IconClose, IconGift, modal, TabTransition, useToast } from 'cyrene-ui'
+import { AuthBadge, ProviderAvatar } from '@/components/ui'
 
 interface ClaimOutcome {
   supported: boolean
@@ -438,7 +438,7 @@ const ProviderDetail: Component = () => {
             actions={
               <div class="flex flex-wrap items-center gap-3 min-w-0">
                 <Button size="sm" variant="secondary" loading={testing()} onClick={runTest}>{t('providerDetail.testConnection')}</Button>
-                <Toggle
+                <UISwitch
                   ariaLabel={`${t('common.enabled')}: ${providerDisplayName()}`}
                   checked={allAccountsActive()}
                   onChange={async () => {
@@ -466,7 +466,7 @@ const ProviderDetail: Component = () => {
           >
             {/* 顶栏控制区：Tab 切换栏与快捷操作工具条融合吸顶 */}
             <div class="pt-2.5 border-t border-subtle/40 flex flex-wrap items-center justify-between gap-3">
-              <SegmentedControl<'overview' | 'models' | 'chat'>
+              <Segmented<'overview' | 'models' | 'chat'>
                 value={tab()}
                 onChange={setTab}
                 options={[
@@ -618,7 +618,7 @@ const ProviderDetail: Component = () => {
                                       <IconGift size={12} />
                                     </IconButton>
                                   </Show>
-                                  <Toggle
+                                  <UISwitch
                                     ariaLabel={`${t('common.enabled')}: ${getAccountDisplayName(acc, idx())}`}
                                     checked={acc.isActive}
                                     onChange={async () => {
@@ -634,7 +634,7 @@ const ProviderDetail: Component = () => {
                                       title={t('providerDetail.deleteAccountTitle2')}
                                       onClick={async (e) => {
                                         e.stopPropagation()
-                                        const ok = await confirm({
+                                        const ok = await modal.confirm({
                                           title: t('providerDetail.deleteAccountTitle'),
                                           message: t('providerDetail.deleteAccountMessage', { name: getAccountDisplayName(acc, idx()) }),
                                           variant: 'danger',
@@ -725,17 +725,17 @@ const ProviderDetail: Component = () => {
 
                     {/* 表单内容滚动区 */}
                     <div class="min-w-0 lg:flex-1 lg:min-h-0 lg:overflow-y-auto px-1 py-3 space-y-4">
-                      <Field label={t('providerDetail.accountNameLabel2')} hint={t('providerDetail.accountNameHint2')}>
+                      <FormField label={t('providerDetail.accountNameLabel2')} hint={t('providerDetail.accountNameHint2')}>
                         <Input
                           value={name()}
                           onInput={setName}
                           placeholder={t('providerDetail.accountNamePlaceholder', { name: getAccountDisplayName(c()) })}
                         />
-                      </Field>
+                      </FormField>
 
-                      <Field label={t('providerDetail.priorityLabel')} hint={t('providerDetail.priorityHint')}>
+                      <FormField label={t('providerDetail.priorityLabel')} hint={t('providerDetail.priorityHint')}>
                         <Input type="number" value={priority()} onInput={setPriority} class="w-32!" />
-                      </Field>
+                      </FormField>
 
                       {/* API Key / 凭据输入 (仅非纯 OAuth 模式显示) */}
                       <Show
@@ -767,7 +767,7 @@ const ProviderDetail: Component = () => {
                           </div>
                         }
                       >
-                        <Field
+                        <FormField
                           label={c().provider === 'qoder' || c().provider === 'qoder-cn' ? t('providerDetail.qoderCredLabel') : t('providerDetail.authCredential')}
                           hint={
                             c().provider === 'qoder' || c().provider === 'qoder-cn'
@@ -788,16 +788,16 @@ const ProviderDetail: Component = () => {
                               <IconCheck size={12} /> <span>{t('providerDetail.keyConfigured')}</span>
                             </div>
                           </Show>
-                        </Field>
+                        </FormField>
                       </Show>
 
                       <Show when={c().provider.startsWith('custom-') || regInfo()?.category === 'custom'}>
-                        <Field
+                        <FormField
                           label={t('providerDetail.baseUrlRequired')}
                           hint={t('providerDetail.baseUrlHint')}
                         >
                           <Input value={baseUrl()} onInput={setBaseUrl} placeholder="https://api.example.com/v1" />
-                        </Field>
+                        </FormField>
                       </Show>
 
                       {/* 高级协议与客户端指纹覆盖 */}
@@ -829,7 +829,7 @@ const ProviderDetail: Component = () => {
                               </div>
                             </Show>
 
-                            <Field
+                            <FormField
                               label={t('providerDetail.customHeadersLabel')}
                               hint={t('providerDetail.customHeadersHint')}
                             >
@@ -840,7 +840,7 @@ const ProviderDetail: Component = () => {
                                 placeholder={'{\n  "User-Agent": "MyClient/2.0",\n  "anthropic-version": "2023-06-01"\n}'}
                                 class="px-3 py-2 text-xs font-mono"
                               />
-                            </Field>
+                            </FormField>
                           </div>
                         </Show>
                       </div>
@@ -860,7 +860,7 @@ const ProviderDetail: Component = () => {
                         variant="danger"
                         size="sm"
                         onClick={async () => {
-                          const ok = await confirm({
+                          const ok = await modal.confirm({
                             title: t('providerDetail.deleteAccountTitle'),
                             message: t('providerDetail.deleteAccountSelfMessage', { name: getAccountDisplayName(c()) }),
                             variant: 'danger',
@@ -1008,25 +1008,25 @@ const ProviderDetail: Component = () => {
             {t('providerDetail.addAccountHint')}
           </div>
           <Show when={newAccountAuthType() === 'api-key'}>
-            <Field label={t('providerDetail.accountNameLabel')} hint={t('providerDetail.accountNameHint')}>
+            <FormField label={t('providerDetail.accountNameLabel')} hint={t('providerDetail.accountNameHint')}>
               <Input
                 value={newAccountName()}
                 onInput={setNewAccountName}
                 placeholder={t('providerDetail.newAccountPlaceholder', { index: accounts().length + 1 })}
               />
-            </Field>
+            </FormField>
           </Show>
           <Show when={accountAuthOptions().length > 1}>
-            <Field label={t('providerDetail.authMethodLabel')} hint={t('providerDetail.authMethodSelectHint')}>
+            <FormField label={t('providerDetail.authMethodLabel')} hint={t('providerDetail.authMethodSelectHint')}>
               <Select
                 value={newAccountAuthType()}
                 options={accountAuthOptions()}
                 onChange={setNewAccountAuthType}
               />
-            </Field>
+            </FormField>
           </Show>
           <Show when={newAccountAuthType() === 'api-key'}>
-            <Field
+            <FormField
               label={conn()?.provider === 'qoder' || conn()?.provider === 'qoder-cn' ? t('providerDetail.qoderCredLabel') : t('providerDetail.authCredential')}
               hint={t('providerDetail.credSecureHint')}
             >
@@ -1050,7 +1050,7 @@ const ProviderDetail: Component = () => {
                   </div>
                 </Show>
               </div>
-            </Field>
+            </FormField>
           </Show>
           <Show when={newAccountAuthType() === 'oauth'}>
             <div class="p-3 rounded-control bg-accent/10 border border-accent/30 text-xs text-accent space-y-1">
@@ -1059,14 +1059,14 @@ const ProviderDetail: Component = () => {
             </div>
           </Show>
           <Show when={newAccountAuthType() === 'api-key'}>
-            <Field label={t('providerDetail.priorityLabel')} hint={t('providerDetail.newAccountPriorityHint')}>
+            <FormField label={t('providerDetail.priorityLabel')} hint={t('providerDetail.newAccountPriorityHint')}>
               <Input
                 type="number"
                 value={newAccountPriority()}
                 onInput={setNewAccountPriority}
                 class="w-32!"
               />
-            </Field>
+            </FormField>
           </Show>
           <div class="flex items-center justify-end gap-2 pt-3 border-t border-subtle">
             <Button size="sm" variant="secondary" onClick={() => setAddAccountOpen(false)}>

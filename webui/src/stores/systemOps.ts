@@ -1,8 +1,7 @@
 import { createRoot, createSignal } from 'solid-js'
 import { api, apiPost } from '@/lib/api'
 import { t } from '@/i18n'
-import { toast } from '@/lib/toast'
-import { confirm } from '@/lib/confirm'
+import { toast, modal } from 'cyrene-ui'
 import { useGatewayStore } from './gateway'
 
 export interface SystemStatsData {
@@ -89,7 +88,7 @@ function createSystemOpsStore() {
 
   async function handleApplyUpdate() {
     if (!updateInfo()?.hasUpdate) return
-    const confirmed = await confirm({
+    const confirmed = await modal.confirm({
       title: t('settings.ops.updateTitle'),
       message: `${t('settings.ops.updateNow')} (v${updateInfo()?.latestVersion})?`,
       variant: 'primary',
@@ -100,7 +99,7 @@ function createSystemOpsStore() {
     try {
       await apiPost('/api/system/update', {})
       toast.success(t('settings.ops.updateSuccess'))
-      const shouldRestart = await confirm({
+      const shouldRestart = await modal.confirm({
         title: t('settings.ops.restartTitle'),
         message: t('settings.ops.restartConfirm'),
         variant: 'primary',
@@ -116,7 +115,7 @@ function createSystemOpsStore() {
   }
 
   async function handleTriggerRestart() {
-    const confirmed = await confirm({
+    const confirmed = await modal.confirm({
       title: t('settings.ops.restartTitle'),
       message: t('settings.ops.restartConfirm'),
       variant: 'danger',
@@ -154,7 +153,7 @@ function createSystemOpsStore() {
   }
 
   async function handleRollback() {
-    const confirmed = await confirm({
+    const confirmed = await modal.confirm({
       title: t('settings.ops.rollbackBtn'),
       message: t('settings.ops.rollbackConfirm'),
       variant: 'danger',

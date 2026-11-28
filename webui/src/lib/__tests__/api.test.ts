@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { api, apiPost, apiPut, apiDelete, ApiError, setOnUnauthorized } from '@/lib/api'
-import { toast } from '@/lib/toast'
+import { toast } from 'cyrene-ui'
 
 describe('api lib', () => {
   beforeEach(() => {

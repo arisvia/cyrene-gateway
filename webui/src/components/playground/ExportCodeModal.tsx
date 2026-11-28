@@ -2,7 +2,7 @@ import { type Component, Show, createSignal } from 'solid-js'
 import { useI18n } from '@/i18n'
 import type { ProtocolOption } from '@/stores/playground'
 import type { CodeLang } from '@/lib/playgroundRequest'
-import { Badge, Button, IconCheck, IconClipboard, Modal, SegmentedControl } from '@/components/ui'
+import { Badge, Button, IconCheck, IconClipboard, Modal, Segmented } from 'cyrene-ui'
 
 interface ExportCodeModalProps {
   open: () => boolean
@@ -27,7 +27,7 @@ const ExportCodeModal: Component<ExportCodeModalProps> = props => {
     <div class="space-y-4">
       <div class="flex items-center justify-between gap-2 flex-wrap">
         <div class="flex flex-wrap items-center gap-2 min-w-0">
-          <SegmentedControl
+          <Segmented
             value={lang()}
             onChange={l => setLang(l as 'curl' | 'python' | 'node')}
             options={[

@@ -1,7 +1,7 @@
 import { type Component } from 'solid-js'
 import { useI18n } from '@/i18n'
 import type { useOAuthFlow } from '@/lib/oauthFlow'
-import { Modal } from '@/components/ui'
+import { Modal } from 'cyrene-ui'
 import OAuthFlowPanel from './OAuthFlowPanel'
 
 interface OAuthFlowModalProps {

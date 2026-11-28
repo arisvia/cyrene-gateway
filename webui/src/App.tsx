@@ -4,7 +4,8 @@ import { useGatewayStore } from './stores/gateway'
 import { useBackgroundStore } from './stores/background'
 import { ThemeToggle, LanguageToggle } from './components/layout/Sidebar'
 import { useI18n } from './i18n'
-import { ToastHost, ConfirmDialogHost, CyreneLogo, Skeleton, Button, IconButton, BackToTop, IconHome, IconServer, IconPlayground, IconLayers, IconActivity, IconClock, IconImage, IconGlobe, IconFileText, IconSettings, IconClose, IconMenu, IconLogout } from './components/ui'
+import { Toaster, ModalHost, Skeleton, Button, IconButton, BackToTop, IconHome, IconServer, IconPlayground, IconLayers, IconActivity, IconClock, IconImage, IconGlobe, IconFileText, IconSettings, IconClose, IconMenu, IconLogout } from 'cyrene-ui'
+import { CyreneLogo } from './components/ui'
 import { LoginModal } from './components/layout/LoginModal'
 import Home from './pages/Home'
 const Providers = lazy(() => import('./pages/Providers'))
@@ -150,8 +151,8 @@ const App: Component = () => {
           </div>
         </Show>
         <div class="app-ambient" aria-hidden="true" />
-        <ToastHost />
-        <ConfirmDialogHost />
+        <Toaster />
+        <ModalHost />
         {/* 桌面侧栏 */}
         <aside class="hidden md:flex flex-col fixed inset-y-0 left-0 w-(--sidebar-w) z-40 app-sidebar">
           <div class="h-19 flex items-center gap-3 px-5 shrink-0">

@@ -1,9 +1,8 @@
 import { type Component, For, Show, createSignal, onMount } from 'solid-js'
 import { A } from '@solidjs/router'
 import { api, apiPost } from '@/lib/api'
-import { Card, Button, Input, Field, Select, Modal, StatusPulse, ProviderAvatar, Alert, PageHeader, SegmentedControl, IconPlug, IconSparkles, IconClipboard, TabTransition, Empty } from '@/components/ui'
-import { useToast } from '@/lib/toast'
-import { copyToClipboard } from '@/lib/clipboard'
+import { Card, Button, Input, FormField, Select, Modal, StatusDot, Alert, PageHeader, Segmented, IconPlug, IconSparkles, IconClipboard, TabTransition, Empty, useToast, copyToClipboard } from 'cyrene-ui'
+import { ProviderAvatar } from '@/components/ui'
 import { useI18n } from '@/i18n'
 
 type Cap = 'image' | 'search' | 'tts' | 'stt' | 'video' | 'embeddings'
@@ -238,7 +237,7 @@ const Media: Component = () => {
         }
       >
         <div class="pt-2.5 border-t border-subtle/40 flex flex-wrap items-center justify-between gap-3">
-          <SegmentedControl
+          <Segmented
             value={active()}
             onChange={handleTabChange}
             options={caps().map(c => ({ value: c.id, label: c.label }))}
@@ -305,7 +304,7 @@ const Media: Component = () => {
                             </div>
                           </div>
                           <div class="flex items-center gap-1.5 shrink-0">
-                            <StatusPulse status={p.hasConnection ? 'active' : 'idle'} size="xs" />
+                            <StatusDot status={p.hasConnection ? 'active' : 'idle'} size="xs" />
                             <span class="text-[11px] text-faint">
                               {p.hasConnection ? t('media.accountsCount', { count: p.activeConnections }) : t('media.notConnected')}
                             </span>
@@ -371,7 +370,7 @@ const Media: Component = () => {
       >
         <div class="space-y-4 min-w-0">
           <Show when={selectedProvider()?.models && selectedProvider()!.models!.length > 0}>
-            <Field label={t('media.selectModel')}>
+            <FormField label={t('media.selectModel')}>
               <Select
                 value={model()}
                 onChange={setModel}
@@ -380,16 +379,16 @@ const Media: Component = () => {
                   label: m.name || m.id,
                 }))}
               />
-            </Field>
+            </FormField>
           </Show>
 
-          <Field label={active() === 'image' ? t('media.promptLabelImage') : active() === 'search' ? t('media.promptLabelSearch') : t('media.promptLabelDefault')}>
+          <FormField label={active() === 'image' ? t('media.promptLabelImage') : active() === 'search' ? t('media.promptLabelSearch') : t('media.promptLabelDefault')}>
             <Input
               value={text()}
               onInput={setText}
               placeholder={active() === 'image' ? t('media.placeholderImage') : t('media.placeholderDefault')}
             />
-          </Field>
+          </FormField>
 
           <div class="flex justify-end gap-2">
             <Button size="sm" variant="secondary" onClick={() => setWorkbenchOpen(false)}>
@@ -470,7 +469,7 @@ const Media: Component = () => {
               </div>
               <Show when={polling()}>
                 <div class="flex items-center gap-2 text-[11px] text-faint">
-                  <StatusPulse tone="amber" size="xs" />
+                  <StatusDot tone="amber" size="xs" />
                   <span>{t('media.videoPolling', { sec: 3 })}</span>
                 </div>
               </Show>

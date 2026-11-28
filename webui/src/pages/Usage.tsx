@@ -1,10 +1,9 @@
 import { type Component, For, Show, Switch, Match, createSignal, createMemo, createResource, onMount, onCleanup } from 'solid-js'
 import { useGatewayStore } from '@/stores/gateway'
 import { useI18n } from '@/i18n'
-import { Card, Badge, Button, IconButton, Select, Empty, Skeleton, LoadState, StatusPulse, PageHeader, SegmentedControl, TabTransition, IconEye, Modal } from '@/components/ui'
+import { Card, Badge, Button, IconButton, Select, Empty, Skeleton, AsyncState, StatusDot, PageHeader, Segmented, TabTransition, IconEye, Modal, toast } from 'cyrene-ui'
 import { apiPost } from '@/lib/api'
-import { toast } from '@/lib/toast'
-import { ProviderAvatar } from '@/components/ui/ProviderIcon'
+import { ProviderAvatar } from '@/components/ui'
 import { GatewayTopology } from '@/components/dashboard/Topology'
 import { RequestDetailModal } from '@/components/dashboard/RequestDetailModal'
 import { formatNumber as fmtNum, formatCost as fmtCost, timeAgo as fmtTime, timeUnitsFor, maskKey } from '@/lib/format'
@@ -349,7 +348,7 @@ const Usage: Component = () => {
         subtitle={t('usage.subtitle', { count: fmtNum(store.usageStats.totalRequestsLifetime ?? 0) })}
         actions={
           <div class="flex items-center gap-2.5 flex-wrap">
-            <SegmentedControl
+            <Segmented
               value={subTab()}
               onChange={selectSubTab}
               options={[
@@ -358,7 +357,7 @@ const Usage: Component = () => {
               ]}
             />
             <Button variant={live() ? 'danger' : 'secondary'} size="sm" onClick={toggleLive} class="flex items-center gap-2">
-              <StatusPulse
+              <StatusDot
                 status={live() ? 'active' : 'paused'}
                 tone={live() ? 'red' : 'accent'}
                 size="sm"
@@ -387,7 +386,7 @@ const Usage: Component = () => {
                 />
                 {/* 概览视图：KPI、Token 趋势、按提供商与实时事件 */}
         {/* KPI */}
-        <LoadState ready={!loading()} error={store.loadErrors.usage} onRetry={load} fallback={
+        <AsyncState ready={!loading()} error={store.loadErrors.usage} onRetry={load} fallback={
           <div class="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">
             <For each={[0, 1, 2, 3]}>{() => <Card class="p-4"><Skeleton class="h-8 w-24" /></Card>}</For>
           </div>
@@ -402,7 +401,7 @@ const Usage: Component = () => {
               )}
             </For>
           </div>
-        </LoadState>
+        </AsyncState>
         {/* 图表 */}
         <Card class="p-5">
           <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
@@ -520,7 +519,7 @@ const Usage: Component = () => {
             </div>
 
             <div class="mb-3.5">
-              <SegmentedControl
+              <Segmented
                 value={dimension()}
                 onChange={setDimension}
                 size="sm"

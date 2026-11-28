@@ -1,7 +1,7 @@
 import { createSignal, onCleanup } from 'solid-js'
 import { api, apiPost, ApiError } from './api'
 import { t } from '@/i18n'
-import { useToast } from './toast'
+import { useToast } from 'cyrene-ui'
 import type { Provider } from '@/types/domain'
 
 export interface DeviceFlowState {

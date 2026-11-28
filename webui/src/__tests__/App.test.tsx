@@ -19,12 +19,14 @@ const mockToast = vi.hoisted(() => ({
   dismiss: vi.fn(),
   clear: vi.fn(),
 }))
-vi.mock('@/lib/toast', () => ({
-  toast: mockToast,
-  useToast: () => mockToast,
-  dismiss: vi.fn(),
-  clear: vi.fn(),
-}))
+vi.mock('cyrene-ui', async importOriginal => {
+  const actual = await importOriginal<typeof import('cyrene-ui')>()
+  return {
+    ...actual,
+    toast: mockToast,
+    useToast: () => mockToast,
+  }
+})
 
 // 回归：此前侧栏 <A> 位于 <Route> 之外 → 整页抛错白屏
 describe('App 根组件（白屏回归）', () => {

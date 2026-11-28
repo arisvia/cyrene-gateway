@@ -2,7 +2,7 @@ import { type Component, For, Show, createSignal, onMount } from 'solid-js'
 import { useGatewayStore } from '@/stores/gateway'
 import type { ProxyPool } from '@/types/domain'
 import { useI18n } from '@/i18n'
-import { Card, Badge, Button, Input, Toggle, Modal, Field, Empty, PageHeader, IconGlobe, Skeleton, LoadState, confirm } from '@/components/ui'
+import { Card, Badge, Button, Input, Switch, Modal, FormField, Empty, PageHeader, IconGlobe, Skeleton, AsyncState, modal } from 'cyrene-ui'
 
 const ProxyPools: Component = () => {
   const store = useGatewayStore()
@@ -51,7 +51,7 @@ const ProxyPools: Component = () => {
           </Show>
         }
       />
-      <LoadState ready={store.loaded.pools} error={store.loadErrors.pools} onRetry={() => store.loadProxyPools()} fallback={
+      <AsyncState ready={store.loaded.pools} error={store.loadErrors.pools} onRetry={() => store.loadProxyPools()} fallback={
         <div class="grid gap-3">
           <For each={[1, 2, 3]}>
             {() => (
@@ -96,12 +96,12 @@ const ProxyPools: Component = () => {
                   </div>
                   <div class="flex flex-wrap items-center gap-1.5 shrink-0">
                     <Button size="sm" variant="ghost" onClick={() => openEdit(p)}>{t('common.edit')}</Button>
-                    <Toggle ariaLabel={`${t('common.enabled')}: ${p.name}`} checked={p.isActive} onChange={() => store.toggleProxyPool(p)} />
+                    <Switch ariaLabel={`${t('common.enabled')}: ${p.name}`} checked={p.isActive} onChange={() => store.toggleProxyPool(p)} />
                     <Button
                       size="sm"
                       variant="danger"
                       onClick={async () => {
-                        const ok = await confirm({
+                        const ok = await modal.confirm({
                           title: t('proxies.deleteConfirmTitle'),
                           message: t('proxies.deleteConfirmMessage', { name: p.name }),
                           variant: 'danger',
@@ -120,17 +120,17 @@ const ProxyPools: Component = () => {
           </For>
         </div>
       </Show>
-      </LoadState>
+      </AsyncState>
 
       <Modal open={open()} title={editing() ? t('proxies.editPool') : t('proxies.newPool')} onClose={() => setOpen(false)}>
         <div class="space-y-4">
-          <Field label={t('proxies.name')}><Input value={form().name} onInput={v => setForm(f => ({ ...f, name: v }))} placeholder="my-proxy" /></Field>
-          <Field label={t('proxies.proxyUrl')} hint={t('proxies.proxyUrlHint')}>
+          <FormField label={t('proxies.name')}><Input value={form().name} onInput={v => setForm(f => ({ ...f, name: v }))} placeholder="my-proxy" /></FormField>
+          <FormField label={t('proxies.proxyUrl')} hint={t('proxies.proxyUrlHint')}>
             <Input value={form().proxyUrl} onInput={v => setForm(f => ({ ...f, proxyUrl: v }))} placeholder="http://host:port" />
-          </Field>
-          <Field label={t('proxies.strictProxy')} hint={t('proxies.strictProxyHint')}>
-            <Toggle ariaLabel={t('proxies.strictProxy')} checked={form().strictProxy} onChange={v => setForm(f => ({ ...f, strictProxy: v }))} />
-          </Field>
+          </FormField>
+          <FormField label={t('proxies.strictProxy')} hint={t('proxies.strictProxyHint')}>
+            <Switch ariaLabel={t('proxies.strictProxy')} checked={form().strictProxy} onChange={v => setForm(f => ({ ...f, strictProxy: v }))} />
+          </FormField>
           <div class="flex justify-end gap-2 pt-1">
             <Button variant="ghost" onClick={() => setOpen(false)}>{t('common.cancel')}</Button>
             <Button variant="primary" loading={saving()} onClick={submit}>{t('common.save')}</Button>

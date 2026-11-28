@@ -6,7 +6,7 @@ import { useGatewayStore } from '@/stores/gateway'
 import Combos from '@/pages/Combos'
 import Usage from '@/pages/Usage'
 import Settings from '@/pages/Settings'
-import { LoadState } from '@/components/ui'
+import { AsyncState } from 'cyrene-ui'
 import { createSignal } from 'solid-js'
 
 
@@ -22,12 +22,14 @@ const mockToast = vi.hoisted(() => ({
   dismiss: vi.fn(),
   clear: vi.fn(),
 }))
-vi.mock('@/lib/toast', () => ({
-  toast: mockToast,
-  useToast: () => mockToast,
-  dismiss: vi.fn(),
-  clear: vi.fn(),
-}))
+vi.mock('cyrene-ui', async importOriginal => {
+  const actual = await importOriginal<typeof import('cyrene-ui')>()
+  return {
+    ...actual,
+    toast: mockToast,
+    useToast: () => mockToast,
+  }
+})
 
 import { api, apiPatch } from '@/lib/api'
 
@@ -41,14 +43,14 @@ function mount(Comp: Component) {
   ))
 }
 
-describe('LoadState', () => {
+describe('AsyncState', () => {
   afterEach(() => cleanup())
 
   it('区分加载、失败和已加载为空，并在刷新失败时保留缓存内容', () => {
     const [ready, setReady] = createSignal(false)
     const [error, setError] = createSignal(false)
     const retry = vi.fn()
-    const view = render(() => <LoadState ready={ready()} error={error()} onRetry={retry} fallback={<span>pending</span>}><span>loaded</span></LoadState>)
+    const view = render(() => <AsyncState ready={ready()} error={error()} onRetry={retry} fallback={<span>pending</span>}><span>loaded</span></AsyncState>)
     expect(view.getByRole('status').getAttribute('aria-busy')).toBe('true')
     expect(view.queryByText('loaded')).toBeNull()
     setError(true)
@@ -61,7 +63,7 @@ describe('LoadState', () => {
     expect(view.queryByText('pending')).toBeNull()
     setError(true)
     expect(view.getByText('loaded')).toBeTruthy()
-    expect(view.getByText('加载失败，请重试')).toBeTruthy()
+    expect(view.getByText('加载失败')).toBeTruthy()
   })
 })
 
@@ -158,13 +160,13 @@ describe('Settings 页', () => {
     expect(document.querySelector('button[role="switch"]')).toBeNull()
 
     settings.reject(new Error('offline'))
-    await waitFor(() => expect(document.body.textContent).toContain('加载失败，请重试'))
+    await waitFor(() => expect(document.body.textContent).toContain('加载失败'))
     expect(document.querySelector('[role="status"][aria-busy="true"]')).toBeNull()
     const retry = Array.from(document.querySelectorAll('button')).find(b => b.textContent === '重试')!
     vi.mocked(api).mockResolvedValue({ hasPassword: true, apiKeyRpm: 42 })
     fireEvent.click(retry)
     await waitFor(() => expect(document.querySelector<HTMLInputElement>('input[type="number"]')?.value).toBe('42'))
-    expect(document.body.textContent).not.toContain('加载失败，请重试')
+    expect(document.body.textContent).not.toContain('加载失败')
   })
 
   it('渲染全部设置项含访问控制、响应精确缓存与令牌节省引擎', async () => {

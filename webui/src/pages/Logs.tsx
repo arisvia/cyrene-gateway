@@ -1,6 +1,6 @@
 import { type Component, For, Show, createSignal, onMount, onCleanup, createMemo } from 'solid-js'
 import { api } from '@/lib/api'
-import { Card, Button, Input, Select, PageHeader, StatusPulse, Empty } from '@/components/ui'
+import { Card, Button, Input, Select, PageHeader, StatusDot, Empty } from 'cyrene-ui'
 import { useI18n } from '@/i18n'
 
 interface LogItem {
@@ -218,7 +218,7 @@ const LogsPage: Component = () => {
     <div class="space-y-4 flex flex-col min-h-[calc(100dvh-140px)] lg:h-[calc(100dvh-140px)] stagger">
       <PageHeader
         title={t('logs.title')}
-        badge={<StatusPulse status={connected() ? 'active' : 'idle'} tone={connected() ? 'green' : 'gray'} />}
+        badge={<StatusDot status={connected() ? 'active' : 'idle'} tone={connected() ? 'green' : 'gray'} />}
         subtitle={t('logs.subtitle')}
         actions={
           <>

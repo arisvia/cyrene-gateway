@@ -2,7 +2,8 @@ import { type Component, Show } from 'solid-js'
 import { useI18n } from '@/i18n'
 import { protocolBadgeTone, protocolLabel } from '@/lib/playgroundRequest'
 import type { AssistantResponse } from '@/stores/playground'
-import { Badge, Card, IconButton, IconClipboard, IconCode, ProviderAvatar } from '@/components/ui'
+import { Badge, Card, IconButton, IconClipboard, IconCode } from 'cyrene-ui'
+import { ProviderAvatar } from '@/components/ui'
 import ThinkingBlock from './ThinkingBlock'
 
 interface ResponseCardProps {

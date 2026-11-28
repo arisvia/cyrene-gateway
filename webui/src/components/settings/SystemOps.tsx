@@ -3,7 +3,7 @@ import { useI18n } from '@/i18n'
 import { formatBytes, formatUptime, uptimeUnitsFor } from '@/lib/format'
 import { useGatewayStore } from '@/stores/gateway'
 import { useSystemOps } from '@/stores/systemOps'
-import { Alert, Badge, Button, Card, Empty, Select, IconActivity, IconDatabase, IconDownload, IconRotateCcw, IconServer } from '@/components/ui'
+import { Alert, Badge, Button, Card, Empty, Select, IconActivity, IconDatabase, IconDownload, IconRotateCcw, IconServer } from 'cyrene-ui'
 
 const SystemOpsPanel: Component = () => {
   const store = useGatewayStore()

@@ -1,6 +1,6 @@
 import { type Component, Show, createSignal } from 'solid-js'
 import { useI18n } from '@/i18n'
-import { IconChevronDown, IconChevronRight, IconSparkles } from '@/components/ui'
+import { IconChevronDown, IconChevronRight, IconSparkles } from 'cyrene-ui'
 
 interface ThinkingBlockProps {
   reasoning: string

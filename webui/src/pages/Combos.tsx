@@ -4,7 +4,7 @@ import { useGatewayStore } from '@/stores/gateway'
 import { reloadModels } from '@/lib/models'
 import { useI18n } from '@/i18n'
 import type { Combo } from '@/types/domain'
-import { Card, Badge, Button, IconButton, Input, Select, Modal, Field, Empty, PageHeader, IconClose, IconLayers, IconExternalLink, Skeleton, LoadState, confirm } from '@/components/ui'
+import { Card, Badge, Button, IconButton, Input, Select, Modal, FormField, Empty, PageHeader, IconClose, IconLayers, IconExternalLink, Skeleton, AsyncState, modal } from 'cyrene-ui'
 
 const Combos: Component = () => {
   const store = useGatewayStore()
@@ -89,7 +89,7 @@ const Combos: Component = () => {
         }
       />
 
-      <LoadState ready={store.loaded.combos} error={store.loadErrors.combos} onRetry={() => store.loadCore()} fallback={
+      <AsyncState ready={store.loaded.combos} error={store.loadErrors.combos} onRetry={() => store.loadCore()} fallback={
         <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
           <For each={[1, 2, 3, 4]}>
             {() => (
@@ -158,7 +158,7 @@ const Combos: Component = () => {
                       size="sm"
                       variant="danger"
                       onClick={async () => {
-                        const ok = await confirm({
+                        const ok = await modal.confirm({
                           title: t('combos.deleteConfirmTitle'),
                           message: t('combos.deleteConfirmMessage', { name: c.name }),
                           variant: 'danger',
@@ -177,14 +177,14 @@ const Combos: Component = () => {
           </For>
         </div>
       </Show>
-      </LoadState>
+      </AsyncState>
 
       <Modal open={open()} title={editing() ? t('combos.editCombo') : t('combos.newCombo')} onClose={() => setOpen(false)}>
         <div class="space-y-4">
-          <Field label={t('combos.name')} hint={t('combos.nameHint')}>
+          <FormField label={t('combos.name')} hint={t('combos.nameHint')}>
             <Input value={form().name} placeholder="fast-coding" onInput={v => setForm(f => ({ ...f, name: v }))} />
-          </Field>
-          <Field label={t('combos.strategy')} hint={t('combos.strategyHint')}>
+          </FormField>
+          <FormField label={t('combos.strategy')} hint={t('combos.strategyHint')}>
             <Select
               value={form().kind}
               options={[
@@ -195,9 +195,9 @@ const Combos: Component = () => {
               ]}
               onChange={v => setForm(f => ({ ...f, kind: v }))}
             />
-          </Field>
+          </FormField>
 
-          <Field label={t('combos.memberModels')} hint={t('combos.memberModelsHint')}>
+          <FormField label={t('combos.memberModels')} hint={t('combos.memberModelsHint')}>
             <div class="flex gap-2">
               <Select
                 class="flex-1 min-w-0"
@@ -232,7 +232,7 @@ const Combos: Component = () => {
                 </For>
               </Show>
             </div>
-          </Field>
+          </FormField>
 
           <div class="flex justify-end gap-2 pt-1">
             <Button variant="ghost" onClick={() => setOpen(false)}>{t('common.cancel')}</Button>

@@ -2,7 +2,7 @@ import { type Component, For, Show } from 'solid-js'
 import { useI18n } from '@/i18n'
 import { modelKeyOf, type ProviderModelsApi } from '@/lib/providerModels'
 import { formatReleaseDate } from '@/lib/format'
-import { Badge, Button, Card, Empty, IconButton, IconCheck, IconClose, IconEdit, IconLock, IconZap, Input, Toggle } from '@/components/ui'
+import { Badge, Button, Card, Empty, IconButton, IconCheck, IconClose, IconEdit, IconLock, IconZap, Input, Switch } from 'cyrene-ui'
 
 const ModelsPanel: Component<{ models: ProviderModelsApi }> = props => {
   const { t } = useI18n()
@@ -96,7 +96,7 @@ const ModelsPanel: Component<{ models: ProviderModelsApi }> = props => {
                     >
                       <IconEdit size={12} />
                     </IconButton>
-                    <Toggle
+                    <Switch
                       ariaLabel={`${t('common.enabled')}: ${m.name || m.id}`}
                       checked={m.enabled !== false}
                       onChange={() => toggleModel(modelKeyOf(m), m.enabled !== false)}
@@ -202,7 +202,7 @@ const ModelsPanel: Component<{ models: ProviderModelsApi }> = props => {
                       </IconButton>
                     </Show>
                     <div title={m.enabled !== false ? t('providerDetail.toggleOffHint') : t('providerDetail.toggleOnHint')}>
-                      <Toggle
+                      <Switch
                         ariaLabel={`${t('common.enabled')}: ${m.name || m.id}`}
                         checked={m.enabled !== false}
                         onChange={() => toggleModel(modelKeyOf(m), m.enabled !== false)}

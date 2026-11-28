@@ -1,9 +1,7 @@
 import { type Component, Show } from 'solid-js'
 import { useI18n } from '@/i18n'
-import { useToast } from '@/lib/toast'
-import { copyToClipboard } from '@/lib/clipboard'
+import { Alert, Button, IconButton, Input, Textarea, IconCheck, IconClipboard, useToast, copyToClipboard } from 'cyrene-ui'
 import type { useOAuthFlow } from '@/lib/oauthFlow'
-import { Alert, Button, IconButton, Input, Textarea, IconCheck, IconClipboard } from '@/components/ui'
 
 interface OAuthFlowPanelProps {
   flow: ReturnType<typeof useOAuthFlow>

@@ -1,7 +1,6 @@
 import { createEffect, createMemo, createResource, createSignal, on } from 'solid-js'
-import { confirm } from './confirm'
+import { modal, useToast } from 'cyrene-ui'
 import { t } from '@/i18n'
-import { useToast } from './toast'
 import { useGatewayStore } from '@/stores/gateway'
 import type { ProviderModel } from '@/types/domain'
 
@@ -151,7 +150,7 @@ export function useProviderModels(deps: ProviderModelsDeps) {
       toast.info(options.infoMessage)
       return
     }
-    if (options.confirmMessage && !await confirm(options.confirmMessage)) return
+    if (options.confirmMessage && !await modal.confirm(options.confirmMessage)) return
 
     const modelKeys = options.targets.map(m => `${p}/${modelKeyOf(m)}`)
     setBatchBusy(true)
@@ -331,7 +330,7 @@ export function useProviderModels(deps: ProviderModelsDeps) {
   async function removeCustomModel(modelId: string) {
     const connectionId = deps.connectionId()
     if (!connectionId) return
-    const ok = await confirm({
+    const ok = await modal.confirm({
       title: t('providerDetail.deleteModelTitle'),
       message: t('providerDetail.deleteModelMessage', { id: modelId }),
       variant: 'danger',

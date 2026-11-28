@@ -1,7 +1,7 @@
 import { batch, createSignal, createRoot, createMemo } from 'solid-js'
 import { createStore, reconcile } from 'solid-js/store'
 import { api, apiPost, apiPut, apiPatch, apiDelete, setOnUnauthorized } from '@/lib/api'
-import { useToast } from '@/lib/toast'
+import { useToast } from 'cyrene-ui'
 import { t } from '@/i18n'
 import type {
   Provider, RegistryCategory, Combo, ApiKey, ApiKeyInput, ProxyPool, Endpoint,

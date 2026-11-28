@@ -10,13 +10,12 @@ import {
   Button,
   Card,
   Empty,
-  Field,
+  FormField,
   Input,
   Modal,
   PageHeader,
-  ProviderAvatar,
-  Hint,
-  SegmentedControl,
+  InfoTip,
+  Segmented,
   Select,
   TabTransition,
   IconChat,
@@ -31,9 +30,10 @@ import {
   IconPlug,
   IconCheck,
   IconClose,
-} from '@/components/ui'
+  useToast,
+} from 'cyrene-ui'
+import { ProviderAvatar } from '@/components/ui'
 import {apiPost} from '@/lib/api'
-import {useToast} from '@/lib/toast'
 import type {BadgeTone, Provider, RegistryProvider} from '@/types/domain'
 
 function wizardPriority(value: string): number {
@@ -472,7 +472,7 @@ const Providers: Component = () => {
         title={t('providers.title')}
         subtitle={t('providers.subtitle')}
         actions={
-          <SegmentedControl
+          <Segmented
             value={activeTab()}
             onChange={tab => {
               setActiveTab(tab)
@@ -801,7 +801,7 @@ const Providers: Component = () => {
                         <div class="min-w-0">
                           <div class="font-semibold text-sm text-foreground wrap-anywhere flex items-center gap-1.5">
                             <span class="wrap-anywhere">{group.name}</span>
-                            <Hint text={cardHint(reg())} />
+                            <InfoTip text={cardHint(reg())} />
                           </div>
                           <div class="text-xs text-faint font-mono truncate">{reg().id}</div>
                         </div>
@@ -952,27 +952,27 @@ const Providers: Component = () => {
                   </Show>
                 </div>
 
-                <Field label={t('providers.connDisplayName')} hint={t('providers.connDisplayNameHint')}>
+                <FormField label={t('providers.connDisplayName')} hint={t('providers.connDisplayNameHint')}>
                   <Input
                     value={form().name}
                     placeholder={t('providers.connDisplayNamePlaceholder', { name: reg().name })}
                     onInput={v => setForm(f => ({ ...f, name: v }))}
                   />
-                </Field>
+                </FormField>
 
                 {/* 如果支持多种认证模式 */}
                 <Show when={authModes().length > 1}>
-                  <Field label={t('providers.authMethod')} hint={t('providers.authMethodHint')}>
+                  <FormField label={t('providers.authMethod')} hint={t('providers.authMethodHint')}>
                     <Select
                       value={form().authType}
                       options={authModes().map(m => ({ value: m, label: authTypeLabel()[m] || m }))}
                       onChange={v => setForm(f => ({ ...f, authType: v }))}
                     />
-                  </Field>
+                  </FormField>
                 </Show>
                 <Show when={form().authType === 'api-key'}>
                   <div class="space-y-2">
-                    <Field label={t('providers.authCredential')} hint={reg().authHint || t('providers.credentialHint')}>
+                    <FormField label={t('providers.authCredential')} hint={reg().authHint || t('providers.credentialHint')}>
                       <div class="flex flex-wrap items-center gap-2 min-w-0">
                         <div class="flex-1">
                           <Input
@@ -995,7 +995,7 @@ const Providers: Component = () => {
                           {t('providerDetail.testConnection')}
                         </Button>
                       </div>
-                    </Field>
+                    </FormField>
                     <Show when={testedCreds()}>
                       {res => (
                         <div class={`text-xs px-3 py-1.5 rounded-control flex items-center justify-between ${
@@ -1032,23 +1032,23 @@ const Providers: Component = () => {
                 </Show>
 
                 <Show when={reg().category === 'custom' || reg().id.startsWith('custom-')} fallback={
-                  <Field label={t('providerDetail.priorityLabel')} hint={t('providers.priorityHint')}>
+                  <FormField label={t('providerDetail.priorityLabel')} hint={t('providers.priorityHint')}>
                     <Input
                       type="number"
                       value={form().priority}
                       onInput={v => setForm(f => ({ ...f, priority: v }))}
                     />
-                  </Field>
+                  </FormField>
                 }>
                   <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <Field label={t('providerDetail.priorityLabel')} hint={t('providers.priorityHint')}>
+                    <FormField label={t('providerDetail.priorityLabel')} hint={t('providers.priorityHint')}>
                       <Input
                         type="number"
                         value={form().priority}
                         onInput={v => setForm(f => ({ ...f, priority: v }))}
                       />
-                    </Field>
-                    <Field
+                    </FormField>
+                    <FormField
                       label={t('providers.baseUrlRequired')}
                       hint={t('providers.baseUrlHint')}
                     >
@@ -1057,7 +1057,7 @@ const Providers: Component = () => {
                         placeholder="https://api.example.com/v1"
                         onInput={v => setForm(f => ({ ...f, baseUrl: v }))}
                       />
-                    </Field>
+                    </FormField>
                   </div>
                 </Show>
                 <div class="pt-3 border-t border-subtle flex justify-end gap-2.5">

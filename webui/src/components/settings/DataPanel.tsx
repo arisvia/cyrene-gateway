@@ -1,8 +1,7 @@
 import { type Component, Show, createSignal } from 'solid-js'
 import { useI18n } from '@/i18n'
 import { useGatewayStore } from '@/stores/gateway'
-import { useToast } from '@/lib/toast'
-import { Alert, Badge, Button, Card, Checkbox, Field, FileUpload, Select, confirm, IconAlertTriangle, IconDownload, IconInfo, IconUpload } from '@/components/ui'
+import { Alert, Badge, Button, Card, Checkbox, FormField, FileUpload, Select, modal, IconAlertTriangle, IconDownload, IconInfo, IconUpload, useToast } from 'cyrene-ui'
 
 const DataPanel: Component = () => {
   const store = useGatewayStore()
@@ -53,7 +52,7 @@ async function handleRestoreSubmit() {
     ? t('settings.data.restoreModeReplace')
     : t('settings.data.restoreModeMerge')
 
-  const ok = await confirm({
+  const ok = await modal.confirm({
     title: t('settings.data.restoreConfirmTitle'),
     message: t('settings.data.restoreConfirmMessage', { file: file.name, mode: modeText }),
     variant: 'danger',
@@ -160,7 +159,7 @@ async function handleRestoreSubmit() {
 
     <div class="space-y-3.5 text-xs">
       <div class="p-4 rounded-xl bg-surface-inset space-y-4">
-        <Field label={t('settings.backupFileLabel')} hint={t('settings.backupFileHint')}>
+        <FormField label={t('settings.backupFileLabel')} hint={t('settings.backupFileHint')}>
           <FileUpload
             accept=".json,.cyrene.json"
             value={restoreFile()}
@@ -168,9 +167,9 @@ async function handleRestoreSubmit() {
             placeholder={t('common.dragOrClickFile')}
             hint={`${t('common.supportedFormats')}: .cyrene.json, .json`}
           />
-        </Field>
+        </FormField>
 
-        <Field label={t('settings.restoreStrategyLabel')} hint={t('settings.restoreStrategyHint')}>
+        <FormField label={t('settings.restoreStrategyLabel')} hint={t('settings.restoreStrategyHint')}>
           <Select
             value={restoreMode()}
             options={[
@@ -179,7 +178,7 @@ async function handleRestoreSubmit() {
             ]}
             onChange={v => setRestoreMode(v as 'replace' | 'merge')}
           />
-        </Field>
+        </FormField>
       </div>
 
       <Alert variant="warning" title={t('settings.data.importantNotice')}>

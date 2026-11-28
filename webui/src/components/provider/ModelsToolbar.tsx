@@ -1,7 +1,7 @@
 import { type Component, Show } from 'solid-js'
 import { useI18n } from '@/i18n'
 import type { ProviderModelsApi } from '@/lib/providerModels'
-import { Button, IconZap, Input } from '@/components/ui'
+import { Button, IconZap, Input } from 'cyrene-ui'
 
 const ModelsToolbar: Component<{ models: ProviderModelsApi }> = props => {
   const { t } = useI18n()

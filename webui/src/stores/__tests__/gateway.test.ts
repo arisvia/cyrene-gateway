@@ -19,12 +19,14 @@ const mockToast = vi.hoisted(() => ({
   dismiss: vi.fn(),
   clear: vi.fn(),
 }))
-vi.mock('@/lib/toast', () => ({
-  toast: mockToast,
-  useToast: () => mockToast,
-  dismiss: vi.fn(),
-  clear: vi.fn(),
-}))
+vi.mock('cyrene-ui', async importOriginal => {
+  const actual = await importOriginal<typeof import('cyrene-ui')>()
+  return {
+    ...actual,
+    toast: mockToast,
+    useToast: () => mockToast,
+  }
+})
 
 import { api, apiPost } from '@/lib/api'
 import { useGatewayStore, resetGatewayStoreForTesting } from '@/stores/gateway'

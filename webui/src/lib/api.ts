@@ -1,4 +1,4 @@
-import { toast } from './toast'
+import { toast } from 'cyrene-ui'
 import { t } from '@/i18n'
 
 const BASE = ''

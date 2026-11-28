@@ -1,10 +1,8 @@
 import { type Component, For, Show, createSignal, onMount, onCleanup } from 'solid-js'
 import { useGatewayStore } from '@/stores/gateway'
 import { useI18n } from '@/i18n'
-import { Card, Badge, Empty, PageHeader, Button, Input, Textarea, IconCheck, IconEdit, IconLink, IconKey, Modal, Field, Skeleton, LoadState, confirm } from '@/components/ui'
+import { Card, Badge, Empty, PageHeader, Button, Input, Textarea, IconCheck, IconEdit, IconLink, IconKey, Modal, FormField, Skeleton, AsyncState, modal, useToast, copyToClipboard } from 'cyrene-ui'
 import type { ApiKey } from '@/types/domain'
-import { useToast } from '@/lib/toast'
-import { copyToClipboard } from '@/lib/clipboard'
 
 const Home: Component = () => {
   const store = useGatewayStore()
@@ -149,7 +147,7 @@ const Home: Component = () => {
               <Badge tone="blue">{t('home.multiProtocol')}</Badge>
             </div>
 
-            <LoadState ready={store.loaded.endpoints} error={store.loadErrors.endpoints} onRetry={() => store.loadCore()} fallback={
+            <AsyncState ready={store.loaded.endpoints} error={store.loadErrors.endpoints} onRetry={() => store.loadCore()} fallback={
               <div class="space-y-2.5">
                 <For each={[1, 2, 3]}>
                   {() => (
@@ -210,7 +208,7 @@ const Home: Component = () => {
                 <Empty message={t('home.noEndpoints')} />
               </Show>
             </div>
-            </LoadState>
+            </AsyncState>
           </Card>
         </div>
 
@@ -278,7 +276,7 @@ const Home: Component = () => {
             </div>
 
             {/* 密钥列表展示 */}
-            <LoadState ready={store.loaded.keys} error={store.loadErrors.keys} onRetry={() => store.loadKeys()} fallback={
+            <AsyncState ready={store.loaded.keys} error={store.loadErrors.keys} onRetry={() => store.loadKeys()} fallback={
               <div class="space-y-2.5">
                 <For each={[1, 2]}>
                   {() => (
@@ -360,7 +358,7 @@ const Home: Component = () => {
                                 size="sm"
                                 variant="danger"
                                 onClick={async () => {
-                                  const ok = await confirm({
+                                  const ok = await modal.confirm({
                                     title: t('home.deleteKeyConfirmTitle'),
                                     message: t('home.deleteKeyConfirmMessage', { name: k.name || k.key }),
                                     variant: 'danger',
@@ -379,7 +377,7 @@ const Home: Component = () => {
                 </For>
               </Show>
             </div>
-            </LoadState>
+            </AsyncState>
           </Card>
         </div>
       </div>
@@ -391,16 +389,16 @@ const Home: Component = () => {
         onClose={() => setEditingKey(null)}
       >
         <div class="space-y-4">
-          <Field label={t('home.keyName')} hint={t('home.keyNameHint')}>
+          <FormField label={t('home.keyName')} hint={t('home.keyNameHint')}>
             <Input
               value={editName()}
               onInput={setEditName}
               placeholder={t('home.keyNamePlaceholder')}
               class="w-full mt-1"
             />
-          </Field>
+          </FormField>
 
-          <Field
+          <FormField
             label={t('home.allowedModels')}
             hint={t('home.allowedModelsHint')}
           >
@@ -410,9 +408,9 @@ const Home: Component = () => {
               placeholder={t('home.allowedModelsPlaceholder')}
               class="w-full mt-1 font-mono text-xs"
             />
-          </Field>
+          </FormField>
 
-          <Field
+          <FormField
             label={t('home.keyRpm')}
             hint={t('home.keyRpmHint')}
           >
@@ -422,9 +420,9 @@ const Home: Component = () => {
               onInput={v => setEditRpm(Math.max(0, Number(v) || 0))}
               class="w-full sm:w-36 mt-1"
             />
-          </Field>
+          </FormField>
 
-          <Field
+          <FormField
             label={t('home.systemContext')}
             hint={t('home.systemContextHint')}
           >
@@ -434,7 +432,7 @@ const Home: Component = () => {
               onInput={setEditSystemPrompt}
               placeholder={t('home.systemContextPlaceholder')}
             />
-          </Field>
+          </FormField>
 
           <div class="flex items-center justify-end gap-2 pt-2 border-t border-subtle/50">
             <Button variant="secondary" onClick={() => setEditingKey(null)}>

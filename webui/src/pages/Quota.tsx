@@ -2,7 +2,8 @@ import { type Component, For, Show, batch, createSignal, createMemo, createEffec
 import { useGatewayStore } from '@/stores/gateway'
 import { useI18n, type I18nKey, type Locale } from '@/i18n'
 import { api } from '@/lib/api'
-import { Card, Badge, AuthBadge, Button, Alert, Empty, Skeleton, Toggle, ProviderAvatar, IconSettings, Select, Input, IconChevronLeft, IconChevronRight, IconZap, IconClock, PageHeader } from '@/components/ui'
+import { Card, Badge, Button, Alert, Empty, Skeleton, Switch, IconSettings, Select, Input, IconChevronLeft, IconChevronRight, IconZap, IconClock, PageHeader } from 'cyrene-ui'
+import { AuthBadge, ProviderAvatar } from '@/components/ui'
 import { formatNumber } from '@/lib/format'
 import { A } from '@solidjs/router'
 import type { ProviderUsage } from '@/types/domain'
@@ -499,7 +500,7 @@ const Quota: Component = () => {
                                   <IconSettings size={14} />
                                 </Button>
                               </A>
-                              <Toggle
+                              <Switch
                                 ariaLabel={`${t('common.enabled')}: ${providerName()} · ${conn.name || conn.email || conn.id}`}
                                 checked={conn.isActive}
                                 onChange={async () => {

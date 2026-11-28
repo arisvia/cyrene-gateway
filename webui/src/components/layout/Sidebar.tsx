@@ -1,6 +1,5 @@
 import { useI18n } from '@/i18n'
-import { useThemeStore } from '@/stores/theme'
-import { Button, IconButton, IconSun, IconMoon, IconGlobe } from '@/components/ui'
+import { useThemeStore, Button, IconButton, IconSun, IconMoon, IconGlobe } from 'cyrene-ui'
 
 export function ThemeToggle() {
   const { t } = useI18n()

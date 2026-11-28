@@ -1,5 +1,6 @@
 import { type Component, Show, createSignal, createResource } from 'solid-js'
-import { Modal, Badge, Button, ProviderAvatar, Spinner, SegmentedControl, IconMessageSquare, IconSparkles } from '@/components/ui'
+import { Modal, Badge, Button, Spinner, Segmented, IconMessageSquare, IconSparkles } from 'cyrene-ui'
+import { ProviderAvatar } from '@/components/ui'
 import { api } from '@/lib/api'
 import { useI18n } from '@/i18n'
 import { formatNumber as fmtNum, formatCost as fmtCost, timeAgo as fmtTime, timeUnitsFor } from '@/lib/format'
@@ -114,7 +115,7 @@ export const RequestDetailModal: Component<RequestDetailModalProps> = props => {
     >
       {/* 分段 Tab 切换器 */}
       <div class="px-4 sm:px-6 py-3 border-b border-subtle/40 flex flex-wrap items-center justify-between gap-3 shrink-0 bg-surface-inset/30">
-        <SegmentedControl
+        <Segmented
           value={activeTab()}
           onChange={setActiveTab}
           options={[

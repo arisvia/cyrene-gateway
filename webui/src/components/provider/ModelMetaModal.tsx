@@ -1,7 +1,7 @@
 import { type Component, Show } from 'solid-js'
 import { useI18n } from '@/i18n'
 import type { ProviderModelsApi } from '@/lib/providerModels'
-import { Button, Field, Input, Modal } from '@/components/ui'
+import { Button, FormField, Input, Modal } from 'cyrene-ui'
 
 const ModelMetaModal: Component<{ models: ProviderModelsApi }> = props => {
   const { t } = useI18n()
@@ -27,29 +27,29 @@ const ModelMetaModal: Component<{ models: ProviderModelsApi }> = props => {
   onClose={() => setEditingModel(null)}
 >
   <div class="space-y-4">
-    <Field label={t('providerDetail.modelIdLabel')} hint={t('providerDetail.modelIdHint')}>
+    <FormField label={t('providerDetail.modelIdLabel')} hint={t('providerDetail.modelIdHint')}>
       <Input value={editingModel()?.id || ''} disabled class="bg-hover font-mono opacity-80" />
-    </Field>
-    <Field label={t('providerDetail.displayNameLabel')} hint={t('providerDetail.displayNameHint')}>
+    </FormField>
+    <FormField label={t('providerDetail.displayNameLabel')} hint={t('providerDetail.displayNameHint')}>
       <Input value={editDisplayName()} onInput={setEditDisplayName} placeholder={t('providerDetail.displayNamePlaceholder')} />
-    </Field>
+    </FormField>
     <div class="grid grid-cols-2 gap-3">
-      <Field label={t('providerDetail.contextLengthLabel')} hint={t('providerDetail.contextLengthHint')}>
+      <FormField label={t('providerDetail.contextLengthLabel')} hint={t('providerDetail.contextLengthHint')}>
         <Input
           type="number"
           value={editContextLength()}
           onInput={setEditContextLength}
           placeholder="128000"
         />
-      </Field>
-      <Field label={t('providerDetail.maxOutputLabel')} hint={t('providerDetail.maxOutputHint')}>
+      </FormField>
+      <FormField label={t('providerDetail.maxOutputLabel')} hint={t('providerDetail.maxOutputHint')}>
         <Input
           type="number"
           value={editMaxOutput()}
           onInput={setEditMaxOutput}
           placeholder="8192"
         />
-      </Field>
+      </FormField>
     </div>
     <div class="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-subtle">
       <div>

@@ -1,4 +1,5 @@
 import { createSignal } from 'solid-js'
+import { setUILocale } from 'cyrene-ui'
 import type { Locale, I18nKey } from './types'
 import { zhCN } from './zh-CN'
 import { enUS } from './en-US'
@@ -24,6 +25,7 @@ function getInitialLocale(): Locale {
   if (typeof document !== 'undefined' && document.documentElement) {
     document.documentElement.lang = initial === 'zh-CN' ? 'zh' : 'en'
   }
+  setUILocale(initial)
   return initial
 }
 const [currentLocale, setCurrentLocale] = createSignal<Locale>(getInitialLocale())
@@ -34,6 +36,7 @@ export function locale(): Locale {
 
 export function setLocale(l: Locale) {
   setCurrentLocale(l)
+  setUILocale(l)
   if (typeof window !== 'undefined' && window.localStorage) {
     window.localStorage.setItem(STORAGE_KEY, l)
   }

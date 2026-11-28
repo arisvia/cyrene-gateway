@@ -10,8 +10,7 @@ import {
   Empty,
   Select,
   PageHeader,
-  SegmentedControl,
-  ProviderAvatar,
+  Segmented,
   Badge,
   IconChat,
   IconZap,
@@ -23,10 +22,11 @@ import {
   IconPlay,
   IconAlertCircle,
   TabTransition,
-} from '@/components/ui'
-import { useToast } from '@/lib/toast'
-import { copyToClipboard } from '@/lib/clipboard'
-import { confirm } from '@/lib/confirm'
+  useToast,
+  copyToClipboard,
+  modal,
+} from 'cyrene-ui'
+import { ProviderAvatar } from '@/components/ui'
 import { useGatewayStore } from '@/stores/gateway'
 import {
   buildRequestPayload,
@@ -289,7 +289,7 @@ const Playground: Component = () => {
 
   async function handleClear() {
     if (turns().length === 0) return
-    if (!await confirm(t('playground.clearConfirm'))) return
+    if (!await modal.confirm(t('playground.clearConfirm'))) return
     stopAll()
     clearTurns()
     toast.info(t('toast.clearHistorySuccess'))
@@ -624,7 +624,7 @@ const Playground: Component = () => {
         subtitle={t('playground.subtitle')}
         actions={
           <div class="flex items-center gap-2 flex-wrap">
-            <SegmentedControl
+            <Segmented
               value={mode()}
               onChange={m => setMode(m as 'single' | 'compare')}
               options={[

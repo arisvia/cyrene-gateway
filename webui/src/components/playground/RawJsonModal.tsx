@@ -1,6 +1,6 @@
 import { type Component, Show } from 'solid-js'
 import { useI18n } from '@/i18n'
-import { Button, Modal } from '@/components/ui'
+import { Button, Modal } from 'cyrene-ui'
 
 export interface RawPayload {
   title: string

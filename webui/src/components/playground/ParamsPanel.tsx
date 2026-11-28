@@ -1,7 +1,7 @@
 import { type Component, For, Show } from 'solid-js'
 import { useI18n } from '@/i18n'
 import { usePlaygroundStore, type ProtocolOption, type ProtocolType, type ReasoningEffort } from '@/stores/playground'
-import { Badge, Button, Card, IconButton, IconClose, IconSliders, IconSparkles, IconZap, Input, Select, Slider, Textarea, Toggle } from '@/components/ui'
+import { Badge, Button, Card, IconButton, IconClose, IconSliders, IconSparkles, IconZap, Input, Select, Slider, Switch, Textarea } from 'cyrene-ui'
 
 interface ParamsPanelProps {
   open: () => boolean
@@ -195,7 +195,7 @@ const ParamsPanel: Component<ParamsPanelProps> = props => {
                 <div class="text-xs font-medium text-text">{t('playground.streamLabel')}</div>
                 <div class="text-[11px] text-faint">{t('playground.streamDesc')}</div>
               </div>
-              <Toggle
+              <Switch
                 ariaLabel={t('playground.streamLabel')}
                 checked={stream()}
                 onChange={setStream}

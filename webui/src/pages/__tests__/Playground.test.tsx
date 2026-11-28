@@ -3,7 +3,7 @@ import { render, cleanup, fireEvent } from '@solidjs/testing-library'
 import { MemoryRouter, Route } from '@solidjs/router'
 import { api } from '@/lib/api'
 import { t } from '@/i18n'
-import { copyToClipboard } from '@/lib/clipboard'
+import { copyToClipboard } from 'cyrene-ui'
 import { usePlaygroundStore } from '@/stores/playground'
 import Playground from '@/pages/Playground'
 
@@ -13,8 +13,15 @@ vi.mock('@/lib/api', () => ({
 const toastSpy = vi.hoisted(() => ({
   toasts: () => [], success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn(), dismiss: vi.fn(), clear: vi.fn(),
 }))
-vi.mock('@/lib/toast', () => ({ toast: toastSpy, useToast: () => toastSpy }))
-vi.mock('@/lib/clipboard', () => ({ copyToClipboard: vi.fn(async () => true) }))
+vi.mock('cyrene-ui', async importOriginal => {
+  const actual = await importOriginal<typeof import('cyrene-ui')>()
+  return {
+    ...actual,
+    toast: toastSpy,
+    useToast: () => toastSpy,
+    copyToClipboard: vi.fn(async () => true),
+  }
+})
 
 const tick = () => new Promise(r => setTimeout(r, 40))
 

@@ -1,10 +1,15 @@
 import { type Component, For, Show, createEffect, createSignal } from 'solid-js'
-import { useI18n } from '@/i18n'
-import { useThemeStore } from '@/stores/theme'
+import { useI18n, type I18nKey } from '@/i18n'
 import { useBackgroundStore } from '@/stores/background'
-import { useToast } from '@/lib/toast'
 import { fetchRemoteImageDataUrl } from '@/lib/backgroundStore'
-import { Badge, Button, Card, FileUpload, Input, Slider, SegmentedControl, confirm, IconCheck, IconDownload, IconMoon, IconPalette, IconSparkles, IconSun, IconUpload } from '@/components/ui'
+import { Badge, Button, Card, FileUpload, Input, Slider, Segmented, modal, useThemeStore, useToast, IconCheck, IconDownload, IconMoon, IconPalette, IconSparkles, IconSun, IconUpload, type ThemeColorId } from 'cyrene-ui'
+
+const THEME_COLOR_I18N: Record<ThemeColorId, { name: I18nKey; desc: I18nKey }> = {
+  indigo: { name: 'settings.appearance.themeColorIndigo', desc: 'settings.appearance.themeColorIndigoDesc' },
+  cyan: { name: 'settings.appearance.themeColorCyan', desc: 'settings.appearance.themeColorCyanDesc' },
+  mint: { name: 'settings.appearance.themeColorMint', desc: 'settings.appearance.themeColorMintDesc' },
+  violet: { name: 'settings.appearance.themeColorViolet', desc: 'settings.appearance.themeColorVioletDesc' },
+}
 
 const AppearancePanel: Component = () => {
   const { t } = useI18n()
@@ -34,7 +39,7 @@ const AppearancePanel: Component = () => {
         </div>
       </div>
       <Badge tone="blue">
-        {t(themeStore.colorOptions.find(o => o.id === themeStore.color())?.nameKey ?? 'settings.appearance.themeColorIndigo')}
+        {t(THEME_COLOR_I18N[themeStore.color()].name)}
       </Badge>
     </div>
 
@@ -47,7 +52,7 @@ const AppearancePanel: Component = () => {
           <span class="text-faint font-normal">· {t('settings.appearance.themeModeSubtitle')}</span>
         </div>
         <div class="w-full sm:w-64 pt-0.5">
-          <SegmentedControl
+          <Segmented
             value={themeStore.mode()}
             onChange={v => themeStore.setMode(v as 'dark' | 'light')}
             options={[
@@ -91,7 +96,7 @@ const AppearancePanel: Component = () => {
                           background: `linear-gradient(135deg, ${opt.primary} 0%, ${opt.secondary} 100%)`,
                         }}
                       />
-                      <span class="text-xs font-semibold text-foreground">{t(opt.nameKey)}</span>
+                      <span class="text-xs font-semibold text-foreground">{t(THEME_COLOR_I18N[opt.id].name)}</span>
                     </div>
                     <Show when={isSelected()}>
                       <span class="w-4 h-4 rounded-full bg-accent text-on-accent flex items-center justify-center shrink-0 animate-scale-in">
@@ -100,7 +105,7 @@ const AppearancePanel: Component = () => {
                     </Show>
                   </div>
                   <p class="text-[11px] text-faint leading-relaxed line-clamp-2">
-                    {t(opt.descKey)}
+                    {t(THEME_COLOR_I18N[opt.id].desc)}
                   </p>
                 </button>
               )
@@ -126,7 +131,7 @@ const AppearancePanel: Component = () => {
           size="sm"
           variant="danger"
           onClick={async () => {
-            const ok = await confirm({
+            const ok = await modal.confirm({
               title: t('settings.appearance.clearBgConfirmTitle'),
               message: t('settings.appearance.clearBgConfirmMessage'),
               variant: 'danger',
