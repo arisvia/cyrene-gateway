@@ -523,6 +523,7 @@ const Usage: Component = () => {
                 value={dimension()}
                 onChange={setDimension}
                 size="sm"
+                block
                 class="w-full"
                 options={[
                   { value: 'provider', label: t('usage.dimensions.provider') },
@@ -549,7 +550,7 @@ const Usage: Component = () => {
                   <For each={breakdownItems()}>
                     {item => (
                       <div
-                        class="group grid grid-cols-[minmax(0,1fr)_4.5rem_4.5rem_4rem_4rem] items-center gap-x-3 text-xs py-2 px-2.5 rounded-lg hover:bg-surface/70 transition-colors"
+                        class="group grid grid-cols-[minmax(0,1fr)_4.5rem_4.5rem_4rem_4rem] items-center gap-x-3 text-xs py-2 px-2.5 rounded-lg hover:bg-hover transition-colors"
                         title={`${item.displayName}
 ${t('usage.metrics.requests')}: ${fmtNum(item.requests)}${item.failed > 0 ? ` (${fmtNum(item.failed)} ${t('usage.breakdown.failed')})` : ''}
 ${t('usage.metrics.promptTokens')}: ${fmtNum(item.promptTokens)}
@@ -641,7 +642,7 @@ ${t('usage.metrics.cost')}: ${COST_TRACKING ? fmtCost(item.cost) : '—'}`}
               <div class="space-y-2 flex-1 max-h-[360px] overflow-y-auto px-1">
                 <For each={liveEvents()}>
                   {e => (
-                    <div class="flex flex-col gap-1.5 py-2 px-2.5 rounded-lg border border-subtle/50 bg-surface/30 hover:bg-surface/70 transition-colors">
+                    <div class="flex flex-col gap-1.5 py-2 px-2.5 rounded-lg border border-subtle/50 bg-surface-inset/30 hover:bg-hover transition-colors">
                       {/* Fixed badge/latency columns keep both edges aligned no matter
                           how long the model id or status text is. */}
                       <div class="grid grid-cols-[auto_minmax(0,1fr)_3.75rem_4rem] items-center gap-x-2 text-xs">

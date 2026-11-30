@@ -41,7 +41,7 @@ const ThinkingBlock: Component<ThinkingBlockProps> = props => {
       </button>
 
       <Show when={isExpanded()}>
-        <div class="p-2.5 rounded-lg bg-surface/80 border border-subtle/40 text-xs text-muted font-mono leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere] select-text max-h-72 overflow-y-auto px-2">
+        <div class="p-2.5 rounded-lg bg-bg-elevated/80 border border-subtle/40 text-xs text-muted font-mono leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere] select-text max-h-72 overflow-y-auto px-2">
           {props.reasoning}
         </div>
       </Show>

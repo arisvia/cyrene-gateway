@@ -290,7 +290,7 @@ export function GatewayTopology(props: TopologyProps): JSX.Element {
           <div
             class={`absolute top-0 left-0 -translate-x-1/2 -translate-y-1/2 z-20 w-[180px] h-[52px] px-3 py-2 rounded-2xl glass-float transition-all duration-300 cursor-default flex items-center gap-2.5 ${
               Object.keys(activeHits()).length > 0
-                ? 'border-accent ring-2 ring-accent/30 shadow-[0_0_16px_rgba(var(--accent-rgb),0.2)]'
+                ? 'border-accent ring-2 ring-accent/30 shadow-[0_0_16px_color-mix(in_srgb,var(--accent)_20%,transparent)]'
                 : 'border-accent/30 shadow-xs hover:border-accent/50'
             }`}
           >
@@ -339,7 +339,7 @@ export function GatewayTopology(props: TopologyProps): JSX.Element {
 
               function nodeStateClass(): string {
                 if (!node.isActive) return 'border-subtle/50 opacity-60 hover:opacity-100 focus-visible:opacity-100'
-                if (node.isHitting) return 'border-accent ring-2 ring-accent/30 shadow-[0_0_16px_rgba(var(--accent-rgb),0.2)]'
+                if (node.isHitting) return 'border-accent ring-2 ring-accent/30 shadow-[0_0_16px_color-mix(in_srgb,var(--accent)_20%,transparent)]'
                 if (hoveredNode() === node.id) return 'border-accent/60'
                 return 'border-subtle hover:border-accent/50'
               }

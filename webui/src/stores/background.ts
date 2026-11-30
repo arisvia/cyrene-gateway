@@ -145,7 +145,7 @@ function createCustomBgStore(): BackgroundStore {
     }
     setConfig(next)
     saveWallpaperConfig(next)
-    applyAppearanceVariables(next, next.enabled && !!imageData())
+    applyAppearanceVariables(next, hasCustomBg())
   }
 
   async function resetWallpaper() {

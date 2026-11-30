@@ -84,7 +84,7 @@ const AppearancePanel: Component = () => {
                   class={`group relative flex flex-col p-3 rounded-xl border text-left transition-all duration-200 cursor-pointer overflow-hidden ${
                     isSelected()
                       ? 'bg-accent/10 border-accent shadow-xs ring-1 ring-accent/30'
-                      : 'bg-surface-inset hover:bg-glass border-control-border hover:border-subtle/80'
+                      : 'bg-surface-inset hover:bg-hover border-control-border hover:border-subtle/80'
                   }`}
                   onClick={() => themeStore.setColor(opt.id)}
                 >
