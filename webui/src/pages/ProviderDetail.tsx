@@ -124,6 +124,9 @@ const ProviderDetail: Component = () => {
       .sort((a, b) => (a.priority ?? 50) - (b.priority ?? 50))
   }
   const allAccountsActive = () => accounts().length === 0 ? (conn()?.isActive ?? false) : accounts().every(a => a.isActive)
+  // Master-switch semantics: the provider is serving as long as any account is
+  // enabled — a partially enabled pool must not render the header toggle OFF.
+  const anyAccountActive = () => accounts().length === 0 ? (conn()?.isActive ?? false) : accounts().some(a => a.isActive)
 
   // ── 每日签到 / 活动 Credits 一键领取 ──
   const [claimingId, setClaimingId] = createSignal('')
@@ -440,9 +443,9 @@ const ProviderDetail: Component = () => {
                 <Button size="sm" variant="secondary" loading={testing()} onClick={runTest}>{t('providerDetail.testConnection')}</Button>
                 <UISwitch
                   ariaLabel={`${t('common.enabled')}: ${providerDisplayName()}`}
-                  checked={allAccountsActive()}
+                  checked={anyAccountActive()}
                   onChange={async () => {
-                    const next = !allAccountsActive()
+                    const next = !anyAccountActive()
                     // The provider list may still be hydrating (accounts() empty):
                     // fall back to toggling the loaded connection itself so the
                     // header control is never a silent no-op during that window.

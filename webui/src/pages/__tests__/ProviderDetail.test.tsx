@@ -525,7 +525,8 @@ describe('ProviderDetail header group state hydration', () => {
     ]))
     await flush()
     expect(screen.getByText(t('providers.partiallyEnabled', { active: 1, total: 2 }))).toBeTruthy()
-    expect(headerToggle().getAttribute('aria-checked')).toBe('false')
+    // Master switch mirrors "any account serving": a partial pool stays ON.
+    expect(headerToggle().getAttribute('aria-checked')).toBe('true')
   })
 
   it('toggles the loaded connection when the header switch is clicked before the provider list hydrates', async () => {
@@ -568,9 +569,68 @@ describe('ProviderDetail header group state hydration', () => {
     await flush()
     expect(puts).toEqual([{ path: '/api/providers/selected', body: { isActive: false } }])
 
+    // Hydrated pool keeps an active sibling: master switch stays ON (partial).
     releaseList(json([connections[0], { ...connections[1], isActive: false }]))
     await flush()
+    expect(screen.getByText(t('providers.partiallyEnabled', { active: 1, total: 2 }))).toBeTruthy()
+    expect(headerToggle().getAttribute('aria-checked')).toBe('true')
+  })
+
+  it('keeps the master switch ON with a partial pool and bulk-disables every account when clicked', async () => {
+    resetGatewayStoreForTesting()
+    const puts: Array<{ path: string; body: unknown }> = []
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input)
+      if (path === '/api/providers') return json(connections)
+      if (path === '/api/registry') return json({ categories: [{ category: 'oauth', count: 1, providers: [registry] }], total: 1 })
+      if (path.endsWith('/models')) return json(modelsPayload)
+      if (path.startsWith('/api/providers/') && init?.method === 'PUT') {
+        const body = init?.body ? JSON.parse(String(init.body)) as { isActive?: boolean } : {}
+        puts.push({ path, body })
+        connections = connections.map(c => path === `/api/providers/${c.id}` ? { ...c, isActive: body.isActive ?? c.isActive } : c)
+        return json(connections.find(c => path === `/api/providers/${c.id}`))
+      }
+      if (path.startsWith('/api/providers/')) return json(connections.find(c => path === `/api/providers/${c.id}`) ?? connections[0])
+      if (path === '/api/auth/status') return json({ requireLogin: false, authenticated: true })
+      return json(null)
+    }))
+    connections = [
+      { ...connections[0], isActive: false },
+      connections[1],
+    ]
+
+    const history = createMemoryHistory()
+    history.set({ value: '/providers/selected' })
+    render(() => (
+      <MemoryRouter history={history}>
+        <Route path="/providers" component={Providers} />
+        <Route path="/providers/:id" component={ProviderDetail} />
+      </MemoryRouter>
+    ))
+    await flush()
+
+    const headerToggle = () => within(screen.getByRole('banner')).getByRole('switch', { name: new RegExp(`^${t('common.enabled')}: `) })
+    expect(screen.getByText(t('providers.partiallyEnabled', { active: 1, total: 2 }))).toBeTruthy()
+    expect(headerToggle().getAttribute('aria-checked')).toBe('true')
+
+    // Clicking the ON master switch disables the whole pool, not just the
+    // account being edited.
+    fireEvent.click(headerToggle())
+    await flush()
+    expect(puts).toEqual([{ path: '/api/providers/selected', body: { isActive: false } }])
     expect(headerToggle().getAttribute('aria-checked')).toBe('false')
+    expect(screen.getByText(t('common.disabled'))).toBeTruthy()
+
+    // Clicking the OFF master switch re-enables every account in the pool.
+    fireEvent.click(headerToggle())
+    await flush()
+    expect(puts).toEqual([
+      { path: '/api/providers/selected', body: { isActive: false } },
+      { path: '/api/providers/first', body: { isActive: true } },
+      { path: '/api/providers/selected', body: { isActive: true } },
+    ])
+    expect(headerToggle().getAttribute('aria-checked')).toBe('true')
+    expect(screen.getByText(t('common.enabled'))).toBeTruthy()
   })
 })
 
