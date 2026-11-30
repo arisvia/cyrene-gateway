@@ -86,7 +86,7 @@ func QoderCatalogModels(creds QoderCosyCreds, client *http.Client, force bool) [
 		}
 		m.Capabilities = []string{"chat"}
 		m.Modalities = []string{"text"}
-		if isReasoning, _ := raw["is_reasoning"].(bool); isReasoning {
+		if supportsThinking, _, _ := parseQoderThinkingConfig(raw); supportsThinking {
 			m.Capabilities = append(m.Capabilities, "reasoning")
 		}
 		if hasVision, _ := raw["has_vision"].(bool); hasVision || strings.Contains(strings.ToLower(key), "vl") || strings.Contains(strings.ToLower(key), "vision") {

@@ -974,3 +974,112 @@ func TestQoderQueueBudgetExhaustedReturns503Not502(t *testing.T) {
 		t.Errorf("queue timeout must not poison connection testStatus to error: %+v", stored.Data)
 	}
 }
+
+func TestQoderCNThinkingEndToEnd(t *testing.T) {
+	srv, database := setupTestServer(t)
+
+	type capturedReq struct {
+		modelSource string
+		payload     map[string]any
+	}
+	var mu sync.Mutex
+	var captured []capturedReq
+
+	frame := "data: [NOT_EXCEED_QUOTA]\n\n" +
+		qoderTestFrame(`{"id":"chatcmpl-think","choices":[{"index":0,"delta":{"role":"assistant","reasoning_content":"step by step"}}],"usage":{"prompt_tokens":5,"completion_tokens":12,"total_tokens":17}}`) +
+		qoderTestFrame(`{"id":"chatcmpl-think","choices":[{"index":0,"delta":{"content":"9173"}}],"usage":{"prompt_tokens":5,"completion_tokens":12,"total_tokens":17}}`) +
+		"data: [DONE]\n\n"
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read upstream body: %v", err)
+		}
+		mu.Lock()
+		captured = append(captured, capturedReq{
+			modelSource: r.Header.Get("X-Model-Source"),
+			payload:     decodeQoderHandlerTestBody(t, raw),
+		})
+		mu.Unlock()
+
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		io.WriteString(w, frame)
+	}))
+	defer upstream.Close()
+
+	provider.SeedQoderCatalogForProviderTest("qoder-cn", "user-qcn-e2e", map[string]map[string]any{
+		"qmodel_latest": {
+			"name":              "qmodel_latest",
+			"source":            "system",
+			"max_output_tokens": 32768,
+			"is_reasoning":      true,
+		},
+	})
+	conn := &model.ProviderConnection{
+		ID: "qoder-cn-e2e", Provider: "qoder-cn", AuthType: "oauth", IsActive: true,
+		Data: model.ConnectionData{
+			AccessToken:          "dt-qcn-e2e",
+			BaseURL:              upstream.URL,
+			TestStatus:           "active",
+			ProviderSpecificData: map[string]any{"userId": "user-qcn-e2e"},
+		},
+	}
+	if err := database.CreateConnection(conn); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. OpenAI /v1/chat/completions with thinking suffix directive (xhigh)
+	oaiBody := []byte(`{"model":"qoder-cn/qmodel_latest(xhigh)","stream":true,"messages":[{"role":"user","content":"think"}]}`)
+	wOAI := httptest.NewRecorder()
+	srv.Handler.ServeHTTP(wOAI, newLocalRequest("POST", "/v1/chat/completions", bytes.NewReader(oaiBody)))
+	if wOAI.Code != http.StatusOK {
+		t.Fatalf("/v1/chat/completions status = %d, want 200: %s", wOAI.Code, wOAI.Body.String())
+	}
+	if !strings.Contains(wOAI.Body.String(), `"reasoning_content":"step by step"`) || !strings.Contains(wOAI.Body.String(), `"content":"9173"`) {
+		t.Fatalf("unexpected OpenAI SSE response: %s", wOAI.Body.String())
+	}
+
+	// 2. Anthropic /v1/messages with explicit thinking budget_tokens
+	msgBody := []byte(`{"model":"qoder-cn/qmodel_latest","stream":true,"max_tokens":1024,"thinking":{"type":"enabled","budget_tokens":32000},"messages":[{"role":"user","content":"think"}]}`)
+	wMsg := httptest.NewRecorder()
+	srv.Handler.ServeHTTP(wMsg, newLocalRequest("POST", "/v1/messages", bytes.NewReader(msgBody)))
+	if wMsg.Code != http.StatusOK {
+		t.Fatalf("/v1/messages status = %d, want 200: %s", wMsg.Code, wMsg.Body.String())
+	}
+	if !strings.Contains(wMsg.Body.String(), `"thinking_delta"`) || !strings.Contains(wMsg.Body.String(), `"step by step"`) || !strings.Contains(wMsg.Body.String(), `"9173"`) {
+		t.Fatalf("unexpected Anthropic SSE response: %s", wMsg.Body.String())
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(captured) != 2 {
+		t.Fatalf("captured %d upstream requests, want 2", len(captured))
+	}
+	expected := []struct {
+		effort string
+		budget float64
+	}{
+		{effort: "xhigh", budget: 0},
+		{effort: "high", budget: 32000},
+	}
+	for i, req := range captured {
+		if req.modelSource != "system" {
+			t.Errorf("req[%d] X-Model-Source = %q, want system", i, req.modelSource)
+		}
+		if req.payload["session_type"] != "qoderclicn" {
+			t.Errorf("req[%d] session_type = %v, want qoderclicn", i, req.payload["session_type"])
+		}
+		mc, _ := req.payload["model_config"].(map[string]any)
+		if mc["source"] != "system" || mc["is_reasoning"] != true {
+			t.Errorf("req[%d] model_config = %+v, want source=system and is_reasoning=true", i, mc)
+		}
+		params, _ := req.payload["parameters"].(map[string]any)
+		if params["enable_thinking"] != true || params["reasoning_effort"] != expected[i].effort {
+			t.Errorf("req[%d] parameters = %+v, want enable_thinking=true and reasoning_effort=%s", i, params, expected[i].effort)
+		}
+		if expected[i].budget > 0 && params["reasoning_budget_tokens"] != expected[i].budget {
+			t.Errorf("req[%d] reasoning_budget_tokens = %v, want %v", i, params["reasoning_budget_tokens"], expected[i].budget)
+		}
+	}
+}

@@ -207,8 +207,8 @@ func decodeQoderTestBody(t *testing.T, encoded []byte) map[string]any {
 	return out
 }
 
-func TestBuildQoderRequestBodyStripsSourceAndTracksRetry(t *testing.T) {
-	SeedQoderCatalogForTest("user-strip-source", map[string]map[string]any{
+func TestBuildQoderRequestBodyPreservesSourceAndTracksRetry(t *testing.T) {
+	SeedQoderCatalogForTest("user-preserve-source", map[string]map[string]any{
 		"gmodel_latest": {
 			"name":              "GLM-5.4",
 			"source":            "system",
@@ -216,7 +216,7 @@ func TestBuildQoderRequestBodyStripsSourceAndTracksRetry(t *testing.T) {
 			"is_reasoning":      true,
 		},
 	})
-	creds := QoderCosyCreds{ProviderID: "qoder", UserID: "user-strip-source", AuthToken: "dt-test"}
+	creds := QoderCosyCreds{ProviderID: "qoder", UserID: "user-preserve-source", AuthToken: "dt-test"}
 	reqBody := map[string]any{
 		"messages": []any{map[string]any{"role": "user", "content": "hi"}},
 	}
@@ -240,11 +240,341 @@ func TestBuildQoderRequestBodyStripsSourceAndTracksRetry(t *testing.T) {
 	if !ok {
 		t.Fatalf("missing model_config in payload: %+v", payload)
 	}
-	if _, hasSource := mc["source"]; hasSource {
-		t.Errorf("model_config.source must be stripped from request body, got %+v", mc)
+	if mc["source"] != "system" {
+		t.Errorf("model_config.source = %v, want system", mc["source"])
 	}
 	if mc["key"] != "gmodel_latest" {
 		t.Errorf("model_config.key = %v, want gmodel_latest", mc["key"])
+	}
+}
+
+func TestBuildQoderRequestBodyRegionalSessionType(t *testing.T) {
+	catalog := map[string]map[string]any{
+		"qmodel_latest": {
+			"name":              "qmodel_latest",
+			"source":            "system",
+			"max_output_tokens": 32768,
+			"is_reasoning":      true,
+		},
+	}
+	SeedQoderCatalogForProviderTest("qoder-cn", "user-cn-session", catalog)
+	SeedQoderCatalogForProviderTest("qoder", "user-intl-session", catalog)
+
+	reqBody := map[string]any{
+		"messages": []any{map[string]any{"role": "user", "content": "ping"}},
+	}
+
+	encodedCN, keyCN, _, err := BuildQoderRequestBody("qoder-cn/qmodel_latest", reqBody, QoderCosyCreds{
+		ProviderID: "qoder-cn", UserID: "user-cn-session", AuthToken: "dt-cn",
+	}, nil, "req-cn", false)
+	if err != nil {
+		t.Fatalf("qoder-cn BuildQoderRequestBody failed: %v", err)
+	}
+	if keyCN != "qmodel_latest" {
+		t.Errorf("qoder-cn key = %q, want qmodel_latest", keyCN)
+	}
+	payloadCN := decodeQoderTestBody(t, encodedCN)
+	if payloadCN["session_type"] != "qoderclicn" {
+		t.Errorf("qoder-cn session_type = %v, want qoderclicn", payloadCN["session_type"])
+	}
+
+	encodedIntl, keyIntl, _, err := BuildQoderRequestBody("qoder/qmodel_latest", reqBody, QoderCosyCreds{
+		ProviderID: "qoder", UserID: "user-intl-session", AuthToken: "dt-intl",
+	}, nil, "req-intl", false)
+	if err != nil {
+		t.Fatalf("qoder BuildQoderRequestBody failed: %v", err)
+	}
+	if keyIntl != "qmodel_latest" {
+		t.Errorf("qoder key = %q, want qmodel_latest", keyIntl)
+	}
+	payloadIntl := decodeQoderTestBody(t, encodedIntl)
+	if payloadIntl["session_type"] != "qodercli" {
+		t.Errorf("qoder session_type = %v, want qodercli", payloadIntl["session_type"])
+	}
+}
+
+func TestBuildQoderRequestBodyThinkingAndEffortMapping(t *testing.T) {
+	SeedQoderCatalogForProviderTest("qoder-cn", "user-thinking", map[string]map[string]any{
+		"qmodel_latest": {
+			"name":              "qmodel_latest",
+			"source":            "system",
+			"max_output_tokens": 32768,
+			"is_reasoning":      true,
+		},
+		"dfmodel": {
+			"name":              "dfmodel",
+			"source":            "system",
+			"max_output_tokens": 32768,
+			"is_reasoning":      false,
+			"thinking_config": map[string]any{
+				"enabled": map[string]any{
+					"is_default": true,
+					"efforts": map[string]any{
+						"high": map[string]any{"is_default": true},
+						"max":  map[string]any{},
+					},
+				},
+			},
+		},
+	})
+	creds := QoderCosyCreds{ProviderID: "qoder-cn", UserID: "user-thinking", AuthToken: "dt-thinking"}
+
+	tests := []struct {
+		name            string
+		model           string
+		extraBody       map[string]any
+		wantReasoning   bool
+		wantEnableSet   bool
+		wantEnableVal   bool
+		wantEffortSet   bool
+		wantEffortVal   string
+		wantBudgetSet   bool
+		wantBudgetVal   float64
+		wantPreserveSet bool
+		wantPreserveVal bool
+		wantTemperature float64
+	}{
+		{
+			name:          "reasoning_effort_low",
+			model:         "qoder-cn/qmodel_latest",
+			extraBody:     map[string]any{"reasoning_effort": "low"},
+			wantReasoning: true,
+			wantEnableSet: true,
+			wantEnableVal: true,
+			wantEffortSet: true,
+			wantEffortVal: "low",
+		},
+		{
+			name:          "reasoning_effort_medium",
+			model:         "qoder-cn/qmodel_latest",
+			extraBody:     map[string]any{"reasoning_effort": "medium"},
+			wantReasoning: true,
+			wantEnableSet: true,
+			wantEnableVal: true,
+			wantEffortSet: true,
+			wantEffortVal: "medium",
+		},
+		{
+			name:          "reasoning_effort_high",
+			model:         "qoder-cn/qmodel_latest",
+			extraBody:     map[string]any{"reasoning_effort": "high"},
+			wantReasoning: true,
+			wantEnableSet: true,
+			wantEnableVal: true,
+			wantEffortSet: true,
+			wantEffortVal: "high",
+		},
+		{
+			name:          "reasoning_effort_xhigh",
+			model:         "qoder-cn/qmodel_latest",
+			extraBody:     map[string]any{"reasoning_effort": "xhigh"},
+			wantReasoning: true,
+			wantEnableSet: true,
+			wantEnableVal: true,
+			wantEffortSet: true,
+			wantEffortVal: "xhigh",
+		},
+		{
+			name:          "reasoning_effort_none_disables",
+			model:         "qoder-cn/qmodel_latest",
+			extraBody:     map[string]any{"reasoning_effort": "none"},
+			wantReasoning: false,
+			wantEnableSet: true,
+			wantEnableVal: false,
+			wantEffortSet: true,
+			wantEffortVal: "none",
+		},
+		{
+			name:          "reasoning_effort_off_disables",
+			model:         "qoder-cn/qmodel_latest",
+			extraBody:     map[string]any{"reasoning_effort": "off"},
+			wantReasoning: false,
+			wantEnableSet: true,
+			wantEnableVal: false,
+			wantEffortSet: true,
+			wantEffortVal: "none",
+		},
+		{
+			name:          "reasoning_effort_adaptive_uses_catalog_default",
+			model:         "qoder-cn/dfmodel",
+			extraBody:     map[string]any{"reasoning_effort": "adaptive"},
+			wantReasoning: true,
+			wantEnableSet: true,
+			wantEnableVal: true,
+			wantEffortSet: true,
+			wantEffortVal: "high",
+		},
+		{
+			name:          "nested_reasoning_object",
+			model:         "qoder-cn/qmodel_latest",
+			extraBody:     map[string]any{"reasoning": map[string]any{"effort": "high"}},
+			wantReasoning: true,
+			wantEnableSet: true,
+			wantEnableVal: true,
+			wantEffortSet: true,
+			wantEffortVal: "high",
+		},
+		{
+			name:            "anthropic_thinking_enabled_budget_and_sampling",
+			model:           "qoder-cn/qmodel_latest",
+			extraBody:       map[string]any{"thinking": map[string]any{"type": "enabled", "budget_tokens": 32000}, "preserve_thinking": true, "temperature": 0.4},
+			wantReasoning:   true,
+			wantEnableSet:   true,
+			wantEnableVal:   true,
+			wantEffortSet:   true,
+			wantEffortVal:   "xhigh",
+			wantBudgetSet:   true,
+			wantBudgetVal:   32000,
+			wantPreserveSet: true,
+			wantPreserveVal: true,
+			wantTemperature: 0.4,
+		},
+		{
+			name:          "anthropic_thinking_disabled",
+			model:         "qoder-cn/qmodel_latest",
+			extraBody:     map[string]any{"thinking": map[string]any{"type": "disabled"}},
+			wantReasoning: false,
+			wantEnableSet: true,
+			wantEnableVal: false,
+			wantEffortSet: true,
+			wantEffortVal: "none",
+		},
+		{
+			name:          "catalog_thinking_config_default_overrides_false_flag",
+			model:         "qoder-cn/dfmodel",
+			extraBody:     nil,
+			wantReasoning: true,
+			wantEnableSet: true,
+			wantEnableVal: true,
+			wantEffortSet: true,
+			wantEffortVal: "high",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			reqBody := map[string]any{
+				"messages": []any{map[string]any{"role": "user", "content": "hi"}},
+			}
+			for k, v := range tc.extraBody {
+				reqBody[k] = v
+			}
+
+			encoded, _, _, err := BuildQoderRequestBody(tc.model, reqBody, creds, nil, "req-test", false)
+			if err != nil {
+				t.Fatalf("BuildQoderRequestBody failed: %v", err)
+			}
+			payload := decodeQoderTestBody(t, encoded)
+
+			mc, ok := payload["model_config"].(map[string]any)
+			if !ok {
+				t.Fatalf("missing model_config: %+v", payload)
+			}
+			if mc["source"] != "system" {
+				t.Errorf("model_config.source = %v, want system", mc["source"])
+			}
+			if mc["is_reasoning"] != tc.wantReasoning {
+				t.Errorf("model_config.is_reasoning = %v, want %v", mc["is_reasoning"], tc.wantReasoning)
+			}
+
+			extraMC := payload["chat_context"].(map[string]any)["extra"].(map[string]any)["modelConfig"].(map[string]any)
+			if extraMC["is_reasoning"] != tc.wantReasoning {
+				t.Errorf("chat_context.extra.modelConfig.is_reasoning = %v, want %v", extraMC["is_reasoning"], tc.wantReasoning)
+			}
+
+			params, ok := payload["parameters"].(map[string]any)
+			if !ok {
+				t.Fatalf("missing parameters: %+v", payload)
+			}
+			if gotEn, hasEn := params["enable_thinking"]; hasEn != tc.wantEnableSet || (tc.wantEnableSet && gotEn != tc.wantEnableVal) {
+				t.Errorf("parameters.enable_thinking = (%v, %v), want (%v, %v)", gotEn, hasEn, tc.wantEnableVal, tc.wantEnableSet)
+			}
+			if gotEff, hasEff := params["reasoning_effort"]; hasEff != tc.wantEffortSet || (tc.wantEffortSet && gotEff != tc.wantEffortVal) {
+				t.Errorf("parameters.reasoning_effort = (%v, %v), want (%v, %v)", gotEff, hasEff, tc.wantEffortVal, tc.wantEffortSet)
+			}
+			if gotBud, hasBud := params["reasoning_budget_tokens"]; hasBud != tc.wantBudgetSet || (tc.wantBudgetSet && gotBud != tc.wantBudgetVal) {
+				t.Errorf("parameters.reasoning_budget_tokens = (%v, %v), want (%v, %v)", gotBud, hasBud, tc.wantBudgetVal, tc.wantBudgetSet)
+			}
+			if tc.wantPreserveSet {
+				if gotP, hasP := params["preserve_thinking"]; !hasP || gotP != tc.wantPreserveVal {
+					t.Errorf("parameters.preserve_thinking = (%v, %v), want (%v, true)", gotP, hasP, tc.wantPreserveVal)
+				}
+			}
+			if tc.wantTemperature > 0 && params["temperature"] != tc.wantTemperature {
+				t.Errorf("parameters.temperature = %v, want %v", params["temperature"], tc.wantTemperature)
+			}
+		})
+	}
+}
+
+func TestUnwrapQoderSSELineControlFrames(t *testing.T) {
+	tests := []struct {
+		name     string
+		line     string
+		wantData string
+		wantDone bool
+	}{
+		{name: "not_exceed_quota_bare", line: "data: [NOT_EXCEED_QUOTA]", wantData: "", wantDone: false},
+		{name: "exceed_quota_bare", line: "data: [EXCEED_QUOTA]:1", wantData: "", wantDone: false},
+		{name: "notifications_bare", line: `data: [NOTIFICATIONS]#{"notifications":[]}`, wantData: "", wantDone: false},
+		{name: "not_exceed_quota_enveloped", line: `data: {"statusCodeValue":200,"body":"[NOT_EXCEED_QUOTA]"}`, wantData: "", wantDone: false},
+		{name: "exceed_quota_enveloped", line: `data: {"statusCodeValue":200,"body":"[EXCEED_QUOTA]:1"}`, wantData: "", wantDone: false},
+		{name: "notifications_enveloped", line: `data: {"statusCodeValue":200,"body":"[NOTIFICATIONS]#{\"notifications\":[]}"}`, wantData: "", wantDone: false},
+		{name: "done", line: "data: [DONE]", wantData: "", wantDone: true},
+		{name: "valid_enveloped_chunk", line: `data: {"statusCodeValue":200,"body":"{\"id\":\"1\",\"choices\":[]}"}`, wantData: `{"id":"1","choices":[]}`, wantDone: false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			data, done := UnwrapQoderSSELine(tc.line, "")
+			if data != tc.wantData || done != tc.wantDone {
+				t.Errorf("UnwrapQoderSSELine(%q) = (%q, %v), want (%q, %v)", tc.line, data, done, tc.wantData, tc.wantDone)
+			}
+		})
+	}
+}
+
+func TestQoderCatalogModelsDetectsThinkingConfig(t *testing.T) {
+	SeedQoderCatalogForProviderTest("qoder-cn", "user-cat-tc", map[string]map[string]any{
+		"dfmodel": {
+			"name":              "dfmodel",
+			"source":            "system",
+			"max_output_tokens": 32768,
+			"is_reasoning":      false,
+			"thinking_config": map[string]any{
+				"enabled": map[string]any{"is_default": true},
+			},
+		},
+		"plain_model": {
+			"name":              "PlainModel",
+			"source":            "system",
+			"max_output_tokens": 8192,
+			"is_reasoning":      false,
+		},
+	})
+
+	models := QoderCatalogModels(QoderCosyCreds{ProviderID: "qoder-cn", UserID: "user-cat-tc"}, nil, false)
+	if len(models) != 2 {
+		t.Fatalf("got %d models, want 2", len(models))
+	}
+	byID := make(map[string][]string, len(models))
+	for _, m := range models {
+		byID[m.ID] = m.Capabilities
+	}
+
+	hasReasoning := func(caps []string) bool {
+		for _, c := range caps {
+			if c == "reasoning" {
+				return true
+			}
+		}
+		return false
+	}
+
+	if !hasReasoning(byID["dfmodel"]) {
+		t.Errorf("dfmodel capabilities = %v, want reasoning included", byID["dfmodel"])
+	}
+	if hasReasoning(byID["plain_model"]) {
+		t.Errorf("plain_model capabilities = %v, must not include reasoning", byID["plain_model"])
 	}
 }
 

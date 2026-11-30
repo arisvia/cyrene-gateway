@@ -39,7 +39,7 @@ const (
 	GrokCLIVersionFloor    = "1.0.77"
 	KimiCLIVersionFloor    = "2.6.2"
 	CodebuddyVersionFloor  = "2.186.0"
-	QoderCLIVersionFloor   = "1.1.94"
+	QoderCLIVersionFloor   = "1.1.101"
 	OpenCodeVersionFloor   = "1.19.6"
 
 	CopilotChatVersionDefault   = "0.38.0"

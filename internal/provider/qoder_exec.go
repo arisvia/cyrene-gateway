@@ -45,9 +45,14 @@ func qoderCacheKey(providerID, userID string) string {
 
 // SeedQoderCatalogForTest injects model configurations into the catalog cache for unit testing.
 func SeedQoderCatalogForTest(userID string, configs map[string]map[string]any) {
+	SeedQoderCatalogForProviderTest("qoder", userID, configs)
+}
+
+// SeedQoderCatalogForProviderTest injects model configurations for a specific Qoder provider ("qoder" or "qoder-cn").
+func SeedQoderCatalogForProviderTest(providerID, userID string, configs map[string]map[string]any) {
 	qoderCatalogMu.Lock()
 	defer qoderCatalogMu.Unlock()
-	qoderCatalogCache[qoderCacheKey("qoder", userID)] = &qoderCatalogEntry{
+	qoderCatalogCache[qoderCacheKey(providerID, userID)] = &qoderCatalogEntry{
 		expiresAt:  time.Now().Add(time.Hour),
 		rawConfigs: configs,
 	}
@@ -168,10 +173,179 @@ func InvalidateQoderCatalog(userID string) {
 
 // --- Request body construction (from executors/qoder.js) ---
 
+// qoderSessionType matches @qoder-ai/qodercli regional session tagging.
+func qoderSessionType(providerID string) string {
+	if strings.Contains(providerID, "cn") {
+		return "qoderclicn"
+	}
+	return "qodercli"
+}
+
+// parseQoderThinkingConfig inspects Qoder's catalog metadata for thinking capability,
+// default activation, and default effort level across both legacy `is_reasoning` and
+// newer `thinking_config` declarations (e.g. dfmodel/kmodel_latest).
+func parseQoderThinkingConfig(raw map[string]any) (supportsThinking, defaultEnabled bool, defaultEffort string) {
+	if raw == nil {
+		return false, false, ""
+	}
+	if b, _ := raw["is_reasoning"].(bool); b {
+		supportsThinking = true
+	}
+	if s, ok := raw["default_effort"].(string); ok {
+		defaultEffort = strings.ToLower(strings.TrimSpace(s))
+	}
+	tc, _ := raw["thinking_config"].(map[string]any)
+	if tc == nil {
+		return supportsThinking, false, defaultEffort
+	}
+	enabledCfg, _ := tc["enabled"].(map[string]any)
+	if enabledCfg == nil {
+		return supportsThinking, false, defaultEffort
+	}
+	supportsThinking = true
+	if def, _ := enabledCfg["is_default"].(bool); def {
+		defaultEnabled = true
+	}
+	if efforts, _ := enabledCfg["efforts"].(map[string]any); efforts != nil {
+		for k, v := range efforts {
+			if em, _ := v.(map[string]any); em != nil {
+				if isDef, _ := em["is_default"].(bool); isDef {
+					defaultEffort = strings.ToLower(strings.TrimSpace(k))
+					break
+				}
+			}
+		}
+	}
+	return supportsThinking, defaultEnabled, defaultEffort
+}
+
+func qoderEffortFromBudget(budget int) string {
+	switch {
+	case budget <= 0:
+		return "none"
+	case budget <= 1024:
+		return "low"
+	case budget <= 8192:
+		return "medium"
+	case budget <= 24576:
+		return "high"
+	case budget <= 49152:
+		return "xhigh"
+	default:
+		return "max"
+	}
+}
+
+func resolveQoderRequestParams(body, modelConfig map[string]any, maxTokens int) (map[string]any, bool) {
+	params := map[string]any{"max_tokens": maxTokens}
+
+	for _, key := range []string{"temperature", "top_p", "top_k", "stop", "tool_choice"} {
+		if v, ok := body[key]; ok && v != nil {
+			params[key] = v
+		}
+	}
+
+	effort := ""
+	if rawEff, ok := body["reasoning_effort"].(string); ok {
+		effort = strings.ToLower(strings.TrimSpace(rawEff))
+	} else if rMap, ok := body["reasoning"].(map[string]any); ok {
+		if rawEff, ok := rMap["effort"].(string); ok {
+			effort = strings.ToLower(strings.TrimSpace(rawEff))
+		}
+	}
+	if effort == "off" {
+		effort = "none"
+	}
+
+	explicitDisabled := effort == "none"
+	explicitEnabled := false
+	budgetTokens := 0
+	for _, key := range []string{"reasoning_budget_tokens", "thinking_budget"} {
+		if b := toInt(body[key]); b > 0 {
+			budgetTokens = b
+			break
+		}
+	}
+
+	if th, ok := body["thinking"].(map[string]any); ok {
+		tType := strings.ToLower(strings.TrimSpace(fmt.Sprint(th["type"])))
+		switch tType {
+		case "disabled":
+			explicitDisabled = true
+			effort = "none"
+		case "enabled":
+			explicitEnabled = true
+			if b := toInt(th["budget_tokens"]); b > 0 {
+				budgetTokens = b
+			}
+			if effort == "" && budgetTokens > 0 {
+				effort = qoderEffortFromBudget(budgetTokens)
+			}
+		case "adaptive":
+			explicitEnabled = true
+			if effort == "" {
+				if rawEff, ok := th["effort"].(string); ok {
+					effort = strings.ToLower(strings.TrimSpace(rawEff))
+				}
+			}
+		}
+	}
+
+	if en, ok := body["enable_thinking"].(bool); ok {
+		if !en {
+			explicitDisabled = true
+			effort = "none"
+		} else {
+			explicitEnabled = true
+		}
+	}
+
+	supportsThinking, defaultEnabled, defaultEffort := parseQoderThinkingConfig(modelConfig)
+
+	var isReasoning bool
+	switch {
+	case explicitDisabled:
+		isReasoning = false
+		params["reasoning_effort"] = "none"
+		params["enable_thinking"] = false
+	case effort != "" || explicitEnabled || budgetTokens > 0:
+		if effort == "adaptive" {
+			if defaultEffort != "" {
+				effort = defaultEffort
+			} else {
+				effort = "high"
+			}
+		} else if effort == "" && defaultEffort != "" {
+			effort = defaultEffort
+		}
+		isReasoning = supportsThinking || explicitEnabled || effort != ""
+		if effort != "" {
+			params["reasoning_effort"] = effort
+		}
+		params["enable_thinking"] = true
+		if budgetTokens > 0 {
+			params["reasoning_budget_tokens"] = budgetTokens
+		}
+	default:
+		isReasoning = supportsThinking
+		if defaultEnabled {
+			params["enable_thinking"] = true
+			if defaultEffort != "" {
+				params["reasoning_effort"] = defaultEffort
+			}
+		}
+	}
+
+	if preserve, ok := body["preserve_thinking"].(bool); ok {
+		params["preserve_thinking"] = preserve
+	}
+	return params, isReasoning
+}
+
 // BuildQoderRequestBody maps an OpenAI-style request into the shape Qoder
 // expects. Returns the encoded body bytes (latin1) and the model key.
 func BuildQoderRequestBody(model string, body map[string]any, creds QoderCosyCreds, client *http.Client, requestID string, isRetry bool) (encodedBody []byte, qoderKey string, modelSource string, err error) {
-	qoderKey = strings.TrimPrefix(model, "qoder/")
+	qoderKey = strings.TrimPrefix(strings.TrimPrefix(model, "qoder-cn/"), "qoder/")
 
 	// Fetch live model config
 	modelConfig := QoderModelConfig(creds, qoderKey, client)
@@ -189,9 +363,7 @@ func BuildQoderRequestBody(model string, body map[string]any, creds QoderCosyCre
 	messages, systemText := qoderNormalizeMessages(body)
 	tools, _ := body["tools"].([]any)
 
-	isReasoning, _ := modelConfig["is_reasoning"].(bool)
 	maxOutputTokens := toInt(modelConfig["max_output_tokens"])
-
 	maxTokens := 32768
 	if maxOutputTokens > 0 {
 		maxTokens = maxOutputTokens
@@ -203,6 +375,8 @@ func BuildQoderRequestBody(model string, body map[string]any, creds QoderCosyCre
 		maxTokens = v
 	}
 
+	params, isReasoning := resolveQoderRequestParams(body, modelConfig, maxTokens)
+
 	lastUser := qoderLastUserText(messages)
 	sessionID := stableShortHash("qoder-session", creds.UserID, qoderKey)
 	recordID := qoderStableChatRecordID(qoderKey, messages, maxTokens)
@@ -211,10 +385,11 @@ func BuildQoderRequestBody(model string, body map[string]any, creds QoderCosyCre
 	if s, ok := modelConfig["source"].(string); ok && s != "" {
 		modelSource = s
 	}
-	// Strip model_config.source from the request body (X-Model-Source carries it
-	// in headers): echoing source verbatim in model_config diverts requests into
-	// Qoder's managed queue lane (9router #5469).
-	delete(modelConfig, "source")
+	// Official qodercli carries model_config.source alongside X-Model-Source;
+	// omitting it causes upstream to fail route binding and fall back to an
+	// unbilled non-reasoning "auto" stub.
+	modelConfig["source"] = modelSource
+	modelConfig["is_reasoning"] = isReasoning
 
 	if requestID == "" {
 		requestID = uuid.New().String()
@@ -230,7 +405,7 @@ func BuildQoderRequestBody(model string, body map[string]any, creds QoderCosyCre
 		"is_retry":         isRetry,
 		"source":           1,
 		"version":          "3",
-		"session_type":     "qodercli",
+		"session_type":     qoderSessionType(creds.ProviderID),
 		"agent_id":         "agent_common",
 		"task_id":          "common",
 		"code_language":    "",
@@ -240,7 +415,7 @@ func BuildQoderRequestBody(model string, body map[string]any, creds QoderCosyCre
 		"system":           systemText,
 		"messages":         messages,
 		"tools":            tools,
-		"parameters":       map[string]any{"max_tokens": maxTokens},
+		"parameters":       params,
 		"chat_context": map[string]any{
 			"chatPrompt": "",
 			"imageUrls":  nil,
@@ -412,6 +587,12 @@ func toFloat(v any) float64 {
 
 // --- SSE envelope unwrapping (from executors/qoder.js wrapQoderSSE) ---
 
+func isQoderControlFrame(s string) bool {
+	return s == "[NOT_EXCEED_QUOTA]" ||
+		strings.HasPrefix(s, "[EXCEED_QUOTA]") ||
+		strings.HasPrefix(s, "[NOTIFICATIONS]#")
+}
+
 // UnwrapQoderSSELine processes one upstream SSE line from Qoder's
 // {statusCodeValue, body} envelope. Returns:
 //   - data: the unwrapped OpenAI chunk JSON (empty if line should be skipped)
@@ -424,6 +605,9 @@ func UnwrapQoderSSELine(line, _ string) (data string, done bool) {
 	}
 	if isDone {
 		return "", true
+	}
+	if isQoderControlFrame(strings.TrimSpace(payload)) {
+		return "", false
 	}
 
 	terminalError := func(status int, message string) (string, bool) {
@@ -466,6 +650,10 @@ func UnwrapQoderSSELine(line, _ string) (data string, done bool) {
 	}
 	if inner == "[DONE]" {
 		return "", true
+	}
+	// Official qodercli skips quota and notification control frames on the SSE wire.
+	if isQoderControlFrame(inner) {
+		return "", false
 	}
 	var chunk map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(inner), &chunk); err != nil || chunk == nil {
