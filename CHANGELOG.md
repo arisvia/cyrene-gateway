@@ -2,6 +2,18 @@
 
 所有显著变更记录于此。格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本遵循[语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.15.0] - 2026-11-30
+
+### Added
+- **全局快捷命令面板与可折叠侧栏**：新增 `Ctrl/Cmd+K` 全局命令面板支持页面跳转、已接入渠道直达与快捷动作，并将导航外壳迁移至支持断点收起和状态记忆的 `AppShell`。
+
+### Changed
+- **前端界面组件库切换至 `cyrene-ui` v0.2.0**：移除本地重复基础组件、图标及样式表，在详情弹窗、统计表格、配额紧凑分页、演练场模型检索、设置排除标签与复制操作中统一接入共享高阶组件。
+
+### Fixed
+- **Qoder 思考等级透传与路由绑定修复**：恢复请求体 `model_config.source` 避免被上游静默降级为无思考未计费模式，完整转发 `reasoning_effort`/预算/采样参数、区域 `session_type`（`qoderclicn`）、目录 `thinking_config` 识别及配额/通知 SSE 控制帧过滤，并升级 CLI 基线至 `1.1.101`。
+- **首屏主题与壁纸透明度初始化修复**：修复 `theme-init.js` 在 `surfaceAlpha` 为 `0` 或缺失时的跳过与赋值问题，并消除壁纸激活后的残留色相偏转与高亮闪烁。
+
 ## [1.14.1] - 2026-11-28
 
 ### Added
