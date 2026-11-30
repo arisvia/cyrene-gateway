@@ -3,8 +3,9 @@ import { HashRouter, Route, A, useLocation } from '@solidjs/router'
 import { useGatewayStore } from './stores/gateway'
 import { useBackgroundStore } from './stores/background'
 import { ThemeToggle, LanguageToggle } from './components/layout/Sidebar'
+import { GatewayCommandPalette, NAV_GROUPS } from './components/layout/GatewayCommandPalette'
 import { useI18n } from './i18n'
-import { Toaster, ModalHost, Skeleton, Button, IconButton, BackToTop, IconHome, IconServer, IconPlayground, IconLayers, IconActivity, IconClock, IconImage, IconGlobe, IconFileText, IconSettings, IconClose, IconMenu, IconLogout } from 'cyrene-ui'
+import { Toaster, ModalHost, Skeleton, Button, IconButton, Drawer, Kbd, BackToTop, IconSettings, IconMenu, IconLogout, IconSearch } from 'cyrene-ui'
 import { CyreneLogo } from './components/ui'
 import { LoginModal } from './components/layout/LoginModal'
 import Home from './pages/Home'
@@ -19,24 +20,13 @@ const ProxyPools = lazy(() => import('./pages/ProxyPools'))
 const Settings = lazy(() => import('./pages/Settings'))
 const Playground = lazy(() => import('./pages/Playground'))
 
-// 现代 SVG 矢量侧边栏图标
-const NavIcons = {
-  home: () => <IconHome class="w-4 h-4 shrink-0" />,
-  providers: () => <IconServer class="w-4 h-4 shrink-0" />,
-  playground: () => <IconPlayground class="w-4 h-4 shrink-0" />,
-  combos: () => <IconLayers class="w-4 h-4 shrink-0" />,
-  usage: () => <IconActivity class="w-4 h-4 shrink-0" />,
-  quota: () => <IconClock class="w-4 h-4 shrink-0" />,
-  media: () => <IconImage class="w-4 h-4 shrink-0" />,
-  proxy: () => <IconGlobe class="w-4 h-4 shrink-0" />,
-  logs: () => <IconFileText class="w-4 h-4 shrink-0" />,
-}
-
 const App: Component = () => {
   const store = useGatewayStore()
   const bgStore = useBackgroundStore()
   const { t } = useI18n()
   const [open, setOpen] = createSignal(false)
+  const [cmdOpen, setCmdOpen] = createSignal(false)
+  const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
   onMount(() => {
     store.loadCore()
     bgStore.init()
@@ -45,6 +35,7 @@ const App: Component = () => {
   // 布局作为 root 传入 Router：这样侧栏/头部里的 <A> 处于路由上下文内
   const Layout: Component<{ children?: JSX.Element }> = props => {
     const location = useLocation()
+    const cmdEnabled = () => !store.requireLogin() || store.authenticated()
     const pageTitle = () => {
       const titles = {
         providers: 'nav.providers', playground: 'nav.playground', combos: 'nav.combos',
@@ -54,46 +45,25 @@ const App: Component = () => {
       const route = location.pathname.split('/')[1] as keyof typeof titles
       return t(titles[route] ?? 'nav.home')
     }
-    let drawer: HTMLElement | undefined
 
     createEffect(() => {
       location.pathname
       window.scrollTo(0, 0)
       setOpen(false)
+      setCmdOpen(false)
       document.documentElement.setAttribute('data-scrolled', 'false')
     })
 
     createEffect(() => {
+      if (!cmdEnabled()) setCmdOpen(false)
+    })
+
+    createEffect(() => {
       if (!open()) return
-      const previousFocus = document.activeElement as HTMLElement | null
-      const previousOverflow = document.body.style.overflow
-      document.body.style.overflow = 'hidden'
-      queueMicrotask(() => drawer?.querySelector<HTMLElement>('button, a[href]')?.focus())
-      const onKey = (event: KeyboardEvent) => {
-        if (event.key === 'Escape') setOpen(false)
-        if (event.key !== 'Tab') return
-        const controls = drawer?.querySelectorAll<HTMLElement>('a[href], button:not(:disabled)')
-        if (!controls?.length) return
-        const first = controls[0]
-        const last = controls[controls.length - 1]
-        if (event.shiftKey && document.activeElement === first) {
-          event.preventDefault()
-          last.focus()
-        } else if (!event.shiftKey && document.activeElement === last) {
-          event.preventDefault()
-          first.focus()
-        }
-      }
       const desktop = window.matchMedia('(min-width: 768px)')
       const onResize = () => { if (desktop.matches) setOpen(false) }
       desktop.addEventListener('change', onResize)
-      document.addEventListener('keydown', onKey)
-      onCleanup(() => {
-        document.body.style.overflow = previousOverflow
-        document.removeEventListener('keydown', onKey)
-        desktop.removeEventListener('change', onResize)
-        previousFocus?.focus()
-      })
+      onCleanup(() => desktop.removeEventListener('change', onResize))
     })
 
     onMount(() => {
@@ -179,46 +149,39 @@ const App: Component = () => {
         </aside>
 
       {/* 移动端抽屉 */}
-      <Show when={open()}>
-        <div class="md:hidden fixed inset-0 z-50">
-          <Button
-            variant="ghost"
-            aria-label={t('nav.closeMenuOverlay')}
-            tabindex={-1}
-            class="absolute inset-0 w-full h-full! rounded-none! bg-overlay! backdrop-blur-sm animate-fade-in border-none! active:scale-100!"
-            onClick={() => setOpen(false)}
-          />
-          <aside ref={drawer} role="dialog" aria-modal="true" aria-label={t('nav.groupAccess')} class="absolute inset-y-0 left-0 w-68 max-w-[85vw] app-sidebar flex flex-col animate-slide-up">
-            <div class="h-19 flex items-center gap-3 px-5 shrink-0">
-              <CyreneLogo class="w-8 h-8 shrink-0" />
-              <span class="text-sm font-semibold flex-1">Cyrene Gateway</span>
-              <IconButton
-                size="lg"
-                onClick={() => setOpen(false)}
-                aria-label={t('nav.closeMenu')}
-              >
-                <IconClose size={18} />
-              </IconButton>
+      <Drawer
+        open={open()}
+        side="left"
+        size="sm"
+        class="md:hidden w-68! max-w-[85vw]! app-sidebar!"
+        bodyClass="p-0 flex-1 min-h-0 flex flex-col"
+        onClose={() => setOpen(false)}
+        header={
+          <div class="flex items-center gap-3 min-w-0">
+            <CyreneLogo class="w-8 h-8 shrink-0" />
+            <span class="text-sm font-semibold truncate">Cyrene Gateway</span>
+          </div>
+        }
+        footer={
+          <div class="w-full flex items-center justify-between">
+            <div class="flex items-center gap-1">
+              <ThemeToggle />
+              <LanguageToggle />
             </div>
-            <SidebarNav onNavigate={() => setOpen(false)} />
-            <div class="h-14 px-4 border-t border-glass-border flex items-center justify-between shrink-0">
-              <div class="flex items-center gap-1">
-                <ThemeToggle />
-                <LanguageToggle />
-              </div>
-              <A
-                href="/settings"
-                onClick={() => setOpen(false)}
-                class="flex h-9 w-9 items-center justify-center rounded-control text-muted hover:text-foreground hover:bg-hover transition-colors"
-                title={t('nav.settings')}
-                aria-label={t('nav.settings')}
-              >
-                <IconSettings size={16} />
-              </A>
-            </div>
-          </aside>
-        </div>
-      </Show>
+            <A
+              href="/settings"
+              onClick={() => setOpen(false)}
+              class="flex h-9 w-9 items-center justify-center rounded-control text-muted hover:text-foreground hover:bg-hover transition-colors"
+              title={t('nav.settings')}
+              aria-label={t('nav.settings')}
+            >
+              <IconSettings size={16} />
+            </A>
+          </div>
+        }
+      >
+        <SidebarNav onNavigate={() => setOpen(false)} />
+      </Drawer>
 
       {/* 主区 */}
       <div class="flex flex-col md:pl-(--sidebar-w) min-h-dvh relative z-10">
@@ -239,6 +202,20 @@ const App: Component = () => {
               <span class="text-faint hidden lg:inline">{t('nav.tagline')}</span>
             </div>
             <div class="ml-auto flex items-center gap-2 shrink-0">
+              <Show when={cmdEnabled()}>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => setCmdOpen(true)}
+                  aria-label={t('cmd.triggerLabel')}
+                  title={t('cmd.triggerLabel')}
+                  class="gap-1.5 text-muted hover:text-foreground px-2.5!"
+                >
+                  <IconSearch size={13} />
+                  <span class="hidden sm:inline text-xs">{t('cmd.triggerText')}</span>
+                  <Kbd class="hidden md:inline-flex">{isMac ? '⌘K' : 'Ctrl K'}</Kbd>
+                </Button>
+              </Show>
               <div class="flex items-center gap-2 text-xs">
                 <span class="w-1.5 h-1.5 rounded-full bg-success" />
                 <span class="font-medium text-text tabular-nums">{store.activeConnections()}</span>
@@ -270,6 +247,13 @@ const App: Component = () => {
         <BackToTop />
       </div>
 
+      <GatewayCommandPalette
+        open={cmdOpen()}
+        enableShortcut={cmdEnabled()}
+        onOpen={() => setCmdOpen(true)}
+        onClose={() => setCmdOpen(false)}
+      />
+
       {/* 登录认证拦截弹窗 */}
       <Show when={store.authChecked() && store.requireLogin() && !store.authenticated()}>
         <LoginModal />
@@ -298,34 +282,13 @@ const App: Component = () => {
 
 function SidebarNav(props: { onNavigate?: () => void }) {
   const { t } = useI18n()
-  const navGroups = () => [
-    {
-      group: t('nav.groupAccess'),
-      items: [
-        { href: '/', label: t('nav.home'), end: true, icon: NavIcons.home },
-        { href: '/providers', label: t('nav.providers'), icon: NavIcons.providers },
-        { href: '/playground', label: t('nav.playground'), icon: NavIcons.playground },
-        { href: '/combos', label: t('nav.combos'), icon: NavIcons.combos },
-        { href: '/usage', label: t('nav.usage'), icon: NavIcons.usage },
-        { href: '/quota', label: t('nav.quota'), icon: NavIcons.quota },
-      ],
-    },
-    {
-      group: t('nav.groupSystem'),
-      items: [
-        { href: '/media', label: t('nav.media'), icon: NavIcons.media },
-        { href: '/proxy-pools', label: t('nav.proxies'), icon: NavIcons.proxy },
-        { href: '/logs', label: t('nav.logs'), icon: NavIcons.logs },
-      ],
-    },
-  ]
 
   return (
     <nav class="flex-1 overflow-y-auto px-3.5 py-4 space-y-6">
-      <For each={navGroups()}>
+      <For each={NAV_GROUPS}>
         {group => (
           <div>
-            <div class="px-3 pb-2 text-[11px] font-semibold uppercase tracking-wider text-faint">{group.group}</div>
+            <div class="px-3 pb-2 text-[11px] font-semibold uppercase tracking-wider text-faint">{t(group.groupKey)}</div>
             <div class="space-y-1">
               <For each={group.items}>
                 {item => (
@@ -337,7 +300,7 @@ function SidebarNav(props: { onNavigate?: () => void }) {
                     activeClass="nav-active"
                   >
                     <item.icon />
-                    <span>{item.label}</span>
+                    <span>{t(item.labelKey)}</span>
                   </A>
                 )}
               </For>

@@ -47,9 +47,16 @@ export const zhCN = {
     unknownModel: '未知模型',
     noData: '暂无数据',
   },
+  cmd: {
+    triggerLabel: '打开快捷命令面板',
+    triggerText: '快速跳转',
+    placeholder: '搜索页面、已配置连接或快捷操作...',
+    empty: '未找到匹配的命令',
+    groupNavigation: '页面导航',
+    groupProviders: '已接入提供商',
+    groupActions: '快捷操作',
+  },
   nav: {
-    closeMenuOverlay: "关闭菜单遮罩",
-    closeMenu: "关闭菜单",
     openMenu: "打开菜单",
     tagline: "统一 LLM 智能网关",
     groupAccess: '接入',

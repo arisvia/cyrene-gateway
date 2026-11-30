@@ -49,9 +49,16 @@ export const enUS: TranslationDict = {
     unknownModel: 'Unknown Model',
     noData: 'No Data',
   },
+  cmd: {
+    triggerLabel: 'Open command palette',
+    triggerText: 'Quick jump',
+    placeholder: 'Search pages, connected providers, or actions...',
+    empty: 'No matching commands',
+    groupNavigation: 'Navigation',
+    groupProviders: 'Connected Providers',
+    groupActions: 'Quick Actions',
+  },
   nav: {
-    closeMenuOverlay: "Close menu overlay",
-    closeMenu: "Close menu",
     openMenu: "Open Menu",
     tagline: "Unified LLM Gateway",
     groupAccess: 'Access',
