@@ -1,6 +1,6 @@
 import { type Component, Show } from 'solid-js'
 import { useI18n } from '@/i18n'
-import { Alert, Button, IconButton, Input, Textarea, IconCheck, IconClipboard, useToast, copyToClipboard } from 'cyrene-ui'
+import { Alert, Button, CopyButton, Input, Spinner, Textarea, useToast } from 'cyrene-ui'
 import type { useOAuthFlow } from '@/lib/oauthFlow'
 
 interface OAuthFlowPanelProps {
@@ -17,7 +17,7 @@ const OAuthFlowPanel: Component<OAuthFlowPanelProps> = props => {
   const toast = useToast()
   const {
     deviceFlow, manualCode, setManualCode, manualExchanging, devicePolling, deviceError,
-    copiedCode, setCopiedCode, isImportFlow, importTokenText, setImportTokenText, importingToken,
+    isImportFlow, importTokenText, setImportTokenText, importingToken,
     startDeviceFlow, cancelDeviceFlow, handleImportToken, handleManualSubmit,
   } = props.flow
 
@@ -83,7 +83,7 @@ const OAuthFlowPanel: Component<OAuthFlowPanelProps> = props => {
           when={deviceFlow()}
           fallback={
             <div class="py-8 flex flex-col items-center justify-center gap-3">
-              <span class="w-8 h-8 rounded-full border-2 border-accent border-t-transparent animate-spin" />
+              <Spinner size="lg" />
               <p class="text-xs text-faint">{t('providerDetail.requestingAuthCode')}</p>
             </div>
           }
@@ -160,25 +160,18 @@ const OAuthFlowPanel: Component<OAuthFlowPanelProps> = props => {
                       <span class="font-mono text-2xl sm:text-3xl font-bold text-accent tracking-widest select-all">
                         {flow().userCode}
                       </span>
-                      <IconButton size="sm" variant="ghost"
-                        type="button"
+                      <CopyButton
+                        text={flow().userCode ?? ''}
+                        size="sm"
+                        variant="ghost"
                         class="hover:bg-accent/20 text-accent"
-                        title={t('providerDetail.copyCodeTitle')}
-                        onClick={async () => {
-                          if (flow().userCode) {
-                            const ok = await copyToClipboard(flow().userCode!)
-                            if (ok) {
-                              setCopiedCode(true)
-                              toast.success(t('providerDetail.codeCopied'))
-                              setTimeout(() => setCopiedCode(false), 2000)
-                            } else {
-                              toast.info(flow().userCode!)
-                            }
-                          }
+                        ariaLabel={t('providerDetail.copyCodeTitle')}
+                        onCopied={ok => {
+                          if (!flow().userCode) return
+                          if (ok) toast.success(t('providerDetail.codeCopied'))
+                          else toast.info(flow().userCode!)
                         }}
-                      >
-                        {copiedCode() ? <IconCheck size={14} class="text-success" /> : <IconClipboard size={14} />}
-                      </IconButton>
+                      />
                     </div>
                   </div>
                 </Show>
@@ -190,23 +183,18 @@ const OAuthFlowPanel: Component<OAuthFlowPanelProps> = props => {
                     {flow().verificationUriComplete || flow().verificationUri}
                   </div>
                   <div class="flex items-center justify-end gap-2 pt-1">
-                    <Button
+                    <CopyButton
+                      text={flow().verificationUriComplete || flow().verificationUri || ''}
                       size="sm"
                       variant="secondary"
-                      onClick={async () => {
+                      label={t('providerDetail.copyUrl')}
+                      onCopied={ok => {
                         const url = flow().verificationUriComplete || flow().verificationUri
-                        if (url) {
-                          const ok = await copyToClipboard(url)
-                          if (ok) {
-                            toast.success(t('providerDetail.copyUrlSuccess'))
-                          } else {
-                            toast.info(url)
-                          }
-                        }
+                        if (!url) return
+                        if (ok) toast.success(t('providerDetail.copyUrlSuccess'))
+                        else toast.info(url)
                       }}
-                    >
-                      {t('providerDetail.copyUrl')}
-                    </Button>
+                    />
                     <Button
                       size="sm"
                       variant="secondary"
@@ -222,7 +210,7 @@ const OAuthFlowPanel: Component<OAuthFlowPanelProps> = props => {
 
                 {/* 轮询等待状态 */}
                 <div class="flex items-center justify-center gap-2 pt-2 text-xs text-faint">
-                  <span class="w-2.5 h-2.5 rounded-full border-2 border-accent border-t-transparent animate-spin" />
+                  <Spinner size="sm" />
                   <span>{t('providerDetail.waitingAuth')}</span>
                 </div>
               </Show>

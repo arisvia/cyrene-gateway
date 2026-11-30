@@ -3,7 +3,7 @@ import { useI18n } from '@/i18n'
 import { formatBytes, formatUptime, uptimeUnitsFor } from '@/lib/format'
 import { useGatewayStore } from '@/stores/gateway'
 import { useSystemOps } from '@/stores/systemOps'
-import { Alert, Badge, Button, Card, Empty, Select, IconActivity, IconDatabase, IconDownload, IconRotateCcw, IconServer } from 'cyrene-ui'
+import { Alert, Badge, Button, Card, Descriptions, Empty, Select, IconActivity, IconDatabase, IconDownload, IconRotateCcw, IconServer } from 'cyrene-ui'
 
 const SystemOpsPanel: Component = () => {
   const store = useGatewayStore()
@@ -87,7 +87,7 @@ const SystemOpsPanel: Component = () => {
                   {/* 内存与存储仪表 */}
                   <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-3 border-t border-subtle/50">
                     {/* 内存 */}
-                    <div class="p-4 rounded-xl bg-surface-inset space-y-3">
+                    <div class="p-4 rounded-xl border border-subtle/60 bg-bg-elevated/40 space-y-3">
                       <div class="flex items-center justify-between text-xs font-semibold">
                         <span class="flex items-center gap-1.5 text-accent">
                           <IconServer size={15} />
@@ -95,28 +95,19 @@ const SystemOpsPanel: Component = () => {
                         </span>
                         <Badge tone="blue">GC: {stats().memory.numGC}</Badge>
                       </div>
-                      <div class="grid grid-cols-2 gap-3 text-xs pt-0.5">
-                        <div class="space-y-0.5">
-                          <span class="text-xs text-faint block">{t('settings.ops.memoryAlloc')}</span>
-                          <span class="font-mono font-semibold text-foreground">{formatBytes(stats().memory.allocBytes)}</span>
-                        </div>
-                        <div class="space-y-0.5">
-                          <span class="text-xs text-faint block">{t('settings.ops.memoryInuse')}</span>
-                          <span class="font-mono font-semibold text-foreground">{formatBytes(stats().memory.heapInuseBytes)}</span>
-                        </div>
-                        <div class="space-y-0.5">
-                          <span class="text-xs text-faint block">{t('settings.ops.memorySys')}</span>
-                          <span class="font-mono font-semibold text-foreground">{formatBytes(stats().memory.sysBytes)}</span>
-                        </div>
-                        <div class="space-y-0.5">
-                          <span class="text-xs text-faint block">{t('settings.ops.memoryTotalAlloc')}</span>
-                          <span class="font-mono font-semibold text-foreground">{formatBytes(stats().memory.totalAllocBytes)}</span>
-                        </div>
-                      </div>
+                      <Descriptions
+                        columns={2}
+                        items={[
+                          { label: t('settings.ops.memoryAlloc'), value: <span class="font-mono font-semibold">{formatBytes(stats().memory.allocBytes)}</span> },
+                          { label: t('settings.ops.memoryInuse'), value: <span class="font-mono font-semibold">{formatBytes(stats().memory.heapInuseBytes)}</span> },
+                          { label: t('settings.ops.memorySys'), value: <span class="font-mono font-semibold">{formatBytes(stats().memory.sysBytes)}</span> },
+                          { label: t('settings.ops.memoryTotalAlloc'), value: <span class="font-mono font-semibold">{formatBytes(stats().memory.totalAllocBytes)}</span> },
+                        ]}
+                      />
                     </div>
 
                     {/* SQLite 存储 */}
-                    <div class="p-4 rounded-xl bg-surface-inset space-y-3">
+                    <div class="p-4 rounded-xl border border-subtle/60 bg-bg-elevated/40 space-y-3">
                       <div class="flex items-center justify-between text-xs font-semibold">
                         <span class="flex items-center gap-1.5 text-warning">
                           <IconDatabase size={15} />
@@ -126,24 +117,15 @@ const SystemOpsPanel: Component = () => {
                           {stats().inDocker ? t('settings.ops.inDockerBadge') : t('settings.ops.nativeBadge')}
                         </Badge>
                       </div>
-                      <div class="grid grid-cols-2 gap-3 text-xs pt-0.5">
-                        <div class="space-y-0.5">
-                          <span class="text-xs text-faint block">{t('settings.ops.dbSize')}</span>
-                          <span class="font-mono font-semibold text-foreground">{formatBytes(stats().storage?.dbSizeBytes ?? 0)}</span>
-                        </div>
-                        <div class="space-y-0.5">
-                          <span class="text-xs text-faint block">{t('settings.ops.walSize')}</span>
-                          <span class="font-mono font-semibold text-foreground">{formatBytes(stats().storage?.walSizeBytes ?? 0)}</span>
-                        </div>
-                        <div class="space-y-0.5">
-                          <span class="text-xs text-faint block">{t('settings.ops.totalRequests')}</span>
-                          <span class="font-mono font-semibold text-foreground">{stats().storage?.totalRequests ?? 0}</span>
-                        </div>
-                        <div class="space-y-0.5">
-                          <span class="text-xs text-faint block">{t('settings.ops.totalDetails')}</span>
-                          <span class="font-mono font-semibold text-foreground">{stats().storage?.totalDetails ?? 0}</span>
-                        </div>
-                      </div>
+                      <Descriptions
+                        columns={2}
+                        items={[
+                          { label: t('settings.ops.dbSize'), value: <span class="font-mono font-semibold">{formatBytes(stats().storage?.dbSizeBytes ?? 0)}</span> },
+                          { label: t('settings.ops.walSize'), value: <span class="font-mono font-semibold">{formatBytes(stats().storage?.walSizeBytes ?? 0)}</span> },
+                          { label: t('settings.ops.totalRequests'), value: <span class="font-mono font-semibold">{stats().storage?.totalRequests ?? 0}</span> },
+                          { label: t('settings.ops.totalDetails'), value: <span class="font-mono font-semibold">{stats().storage?.totalDetails ?? 0}</span> },
+                        ]}
+                      />
                     </div>
                   </div>
                 </div>

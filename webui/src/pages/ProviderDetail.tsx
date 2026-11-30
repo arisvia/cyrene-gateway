@@ -11,7 +11,7 @@ import ModelMetaModal from '@/components/provider/ModelMetaModal'
 import OAuthFlowModal from '@/components/provider/OAuthFlowModal'
 import { useI18n } from '@/i18n'
 import type { Provider } from '@/types/domain'
-import { Card, Badge, Button, IconButton, Input, Textarea, Switch as UISwitch, FormField, Empty, Skeleton, Select, Modal, Alert, PageHeader, Segmented, IconBulb, IconCheck, IconClose, IconGift, modal, TabTransition, useToast } from 'cyrene-ui'
+import { Card, Badge, Button, IconButton, Input, Textarea, Switch as UISwitch, FormField, Empty, Skeleton, Select, Modal, Alert, PageHeader, Segmented, IconBulb, IconCheck, IconChevronDown, IconChevronRight, IconClose, IconGift, modal, TabTransition, useToast } from 'cyrene-ui'
 import { AuthBadge, ProviderAvatar } from '@/components/ui'
 
 interface ClaimOutcome {
@@ -807,7 +807,7 @@ const ProviderDetail: Component = () => {
                           class="text-xs text-muted hover:text-foreground gap-1.5 py-2 font-medium max-w-full min-w-0! h-auto! min-h-8 whitespace-normal! text-left"
                           onClick={() => setShowAdvanced(!showAdvanced())}
                         >
-                          <span>{showAdvanced() ? '▼' : '▶'}</span>
+                          {showAdvanced() ? <IconChevronDown size={12} /> : <IconChevronRight size={12} />}
                           <span>{t('providerDetail.customHeadersOverride')}</span>
                         </Button>
 

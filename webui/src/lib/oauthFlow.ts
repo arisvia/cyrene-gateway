@@ -43,7 +43,6 @@ export function useOAuthFlow(deps: OAuthFlowDeps) {
   const [manualExchanging, setManualExchanging] = createSignal(false)
   const [devicePolling, setDevicePolling] = createSignal(false)
   const [deviceError, setDeviceError] = createSignal('')
-  const [copiedCode, setCopiedCode] = createSignal(false)
   const [isImportFlow, setIsImportFlow] = createSignal(false)
   const [importTokenText, setImportTokenText] = createSignal('')
   const [importingToken, setImportingToken] = createSignal(false)
@@ -298,8 +297,6 @@ export function useOAuthFlow(deps: OAuthFlowDeps) {
     manualExchanging,
     devicePolling,
     deviceError, clearDeviceError,
-    copiedCode,
-    setCopiedCode,
     isImportFlow,
     importTokenText,
     setImportTokenText,

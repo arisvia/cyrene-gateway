@@ -6,6 +6,7 @@ import {
   Card,
   Textarea,
   Button,
+  CopyButton,
   IconButton,
   Empty,
   Select,
@@ -16,14 +17,12 @@ import {
   IconZap,
   IconSliders,
   IconCode,
-  IconClipboard,
   IconTrash,
   IconSquare,
   IconPlay,
   IconAlertCircle,
   TabTransition,
   useToast,
-  copyToClipboard,
   modal,
 } from 'cyrene-ui'
 import { ProviderAvatar } from '@/components/ui'
@@ -605,15 +604,6 @@ const Playground: Component = () => {
     await Promise.allSettled([promiseA, promiseB])
   }
 
-  async function copyText(text: string, label = t('playground.copyDefault')) {
-    const ok = await copyToClipboard(text)
-    if (ok) {
-      toast.success(t('toast.copySuccess', { label }))
-    } else {
-      toast.info(text)
-    }
-  }
-
 
   return (
     <div class="flex flex-col h-auto min-h-[calc(100dvh-9rem)] lg:h-[calc(100dvh-9rem)] lg:min-h-[36rem] min-w-0 max-w-7xl mx-auto gap-3 stagger">
@@ -835,14 +825,16 @@ const Playground: Component = () => {
                                   <IconCode size={14} />
                                 </IconButton>
                               </Show>
-                              <IconButton
+                              <CopyButton
                                 size="sm"
-                                title={t('playground.copyContent')}
-                                aria-label={t('playground.copyContent')}
-                                onClick={() => copyText(turn.a.content || turn.a.reasoning || '', t('playground.copyAssistant'))}
-                              >
-                                <IconClipboard size={14} />
-                              </IconButton>
+                                text={turn.a.content || turn.a.reasoning || ''}
+                                ariaLabel={t('playground.copyContent')}
+                                onCopied={ok => {
+                                  const text = turn.a.content || turn.a.reasoning || ''
+                                  if (ok) toast.success(t('toast.copySuccess', { label: t('playground.copyAssistant') }))
+                                  else toast.info(text)
+                                }}
+                              />
                             </div>
                           </div>
 
@@ -888,7 +880,6 @@ const Playground: Component = () => {
                             request: turn.a.rawRequest,
                             response: turn.a.rawResponse,
                           })}
-                          onCopy={() => copyText(turn.a.content || turn.a.reasoning || '', t('playground.copyModelA'))}
                         />
 
                         {/* 右侧：模型 B */}
@@ -906,7 +897,6 @@ const Playground: Component = () => {
                               request: b()?.rawRequest,
                               response: b()?.rawResponse,
                             })}
-                            onCopy={() => copyText(b()?.content || b()?.reasoning || '', t('playground.copyModelB'))}
                           />
                         )}</Show>
                       </div>
@@ -975,8 +965,8 @@ const Playground: Component = () => {
 
         <ParamsPanel open={showParams} onClose={() => setShowParams(false)} protocolOptions={protocolOptions} activeMeta={activeProtocolMeta} presets={systemPresets} />
       </div>
-      <ExportCodeModal open={codeModalOpen} onClose={() => setCodeModalOpen(false)} activeMeta={activeProtocolMeta} snippet={codeSnippet} onCopy={copyText} />
-      <RawJsonModal data={rawJsonModal} onClose={() => setRawJsonModal(null)} onCopy={copyText} />
+      <ExportCodeModal open={codeModalOpen} onClose={() => setCodeModalOpen(false)} activeMeta={activeProtocolMeta} snippet={codeSnippet} />
+      <RawJsonModal data={rawJsonModal} onClose={() => setRawJsonModal(null)} />
 
     </div>
   )

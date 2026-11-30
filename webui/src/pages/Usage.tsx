@@ -1,7 +1,7 @@
 import { type Component, For, Show, Switch, Match, createSignal, createMemo, createResource, onMount, onCleanup } from 'solid-js'
 import { useGatewayStore } from '@/stores/gateway'
 import { useI18n } from '@/i18n'
-import { Card, Badge, Button, IconButton, Select, Empty, Skeleton, AsyncState, StatusDot, PageHeader, Segmented, TabTransition, IconEye, Modal, toast } from 'cyrene-ui'
+import { Card, Badge, Button, IconButton, Select, StatCard, Table, type TableColumn, Pagination, Empty, Skeleton, AsyncState, StatusDot, PageHeader, Segmented, TabTransition, IconEye, Modal, toast } from 'cyrene-ui'
 import { apiPost } from '@/lib/api'
 import { ProviderAvatar } from '@/components/ui'
 import { GatewayTopology } from '@/components/dashboard/Topology'
@@ -341,6 +341,71 @@ const Usage: Component = () => {
     }
   }
 
+  const detailColumns = (): Array<TableColumn<RequestDetail>> => [
+    {
+      key: 'timestamp',
+      header: t('usage.tableHeaders.time'),
+      cell: d => <span class="text-faint font-mono whitespace-nowrap">{fmtTime(d.timestamp, timeUnits())}</span>,
+    },
+    {
+      key: 'model',
+      header: t('usage.tableHeaders.model'),
+      cell: d => (
+        <div class="flex flex-col min-w-0 max-w-[260px]" title={canonicalModelId(d.model, d.provider) || '-'}>
+          <span class="font-medium text-foreground truncate">{resolveModelDisplayName(modelNameMap(), d.model, d.provider) || d.model || '-'}</span>
+          <Show when={Boolean(d.model && resolveModelDisplayName(modelNameMap(), d.model, d.provider) !== d.model)}>
+            <span class="text-[10px] text-faint font-mono truncate">{canonicalModelId(d.model, d.provider)}</span>
+          </Show>
+        </div>
+      ),
+    },
+    {
+      key: 'status',
+      header: t('usage.tableHeaders.status'),
+      cell: d => <Badge tone={d.status === 'ok' ? 'green' : 'red'}>{d.status || '-'}</Badge>,
+    },
+    {
+      key: 'promptTokens',
+      header: t('usage.tableHeaders.prompt'),
+      align: 'right',
+      cell: d => <span class="tabular-nums">{fmtNum(d.promptTokens ?? 0)}</span>,
+    },
+    {
+      key: 'completionTokens',
+      header: t('usage.tableHeaders.completion'),
+      align: 'right',
+      cell: d => <span class="tabular-nums">{fmtNum(d.completionTokens ?? 0)}</span>,
+    },
+    {
+      key: 'latencyMs',
+      header: t('usage.tableHeaders.latency'),
+      align: 'right',
+      cell: d => <span class="text-faint tabular-nums">{d.latencyMs ?? '-'}ms</span>,
+    },
+    {
+      key: 'client',
+      header: t('usage.clientColumn'),
+      cell: d => <span class="text-faint text-[11px] whitespace-nowrap">{d.client ? clientDisplayName(d.client, t) : '-'}</span>,
+    },
+    {
+      key: 'details',
+      header: t('usage.tableHeaders.details'),
+      align: 'right',
+      cell: d => (
+        <IconButton
+          size="sm"
+          variant="ghost"
+          type="button"
+          onClick={() => setSelectedDetail(d)}
+          title={t('usage.viewDetailTitle')}
+          aria-label={t('usage.viewDetailTitle')}
+        >
+          <IconEye size={14} />
+        </IconButton>
+      ),
+    },
+  ]
+
   return (
     <div class="space-y-5 stagger">
       <PageHeader
@@ -393,12 +458,7 @@ const Usage: Component = () => {
         }>
           <div class="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">
             <For each={kpis()}>
-              {k => (
-                <Card class="p-4">
-                  <div class="text-xs text-faint">{k.label}</div>
-                  <div class="text-2xl font-semibold mt-1 tabular-nums">{k.value}</div>
-                </Card>
-              )}
+              {k => <StatCard label={k.label} value={k.value} />}
             </For>
           </div>
         </AsyncState>
@@ -693,76 +753,24 @@ ${t('usage.metrics.cost')}: ${COST_TRACKING ? fmtCost(item.cost) : '—'}`}
             <span class="text-xs text-faint">{t('usage.totalRecords', { count: store.requestDetailsPagination().totalItems })}</span>
           </div>
           <Show when={store.requestDetails().length > 0} fallback={<Empty message={t('usage.noRecords')} />}>
-            <div class="overflow-x-auto max-h-[max(12rem,calc(100dvh-320px))] overflow-y-auto px-1">
-              <table class="w-full text-xs [&_th]:px-3 [&_td]:px-3 [&_th]:whitespace-nowrap [&_td]:align-middle">
-                <thead>
-                  <tr class="text-faint text-left border-b border-subtle">
-                    <th class="pb-2.5 font-medium">{t('usage.tableHeaders.time')}</th>
-                    <th class="pb-2.5 font-medium">{t('usage.tableHeaders.model')}</th>
-                    <th class="pb-2.5 font-medium">{t('usage.tableHeaders.status')}</th>
-                    <th class="pb-2.5 font-medium text-right">{t('usage.tableHeaders.prompt')}</th>
-                    <th class="pb-2.5 font-medium text-right">{t('usage.tableHeaders.completion')}</th>
-                    <th class="pb-2.5 font-medium text-right">{t('usage.tableHeaders.latency')}</th>
-                    <th class="pb-2.5 font-medium">{t('usage.clientColumn')}</th>
-                    <th class="pb-2.5 font-medium text-right">{t('usage.tableHeaders.details')}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <For each={store.requestDetails()}>
-                    {d => (
-                      <tr class="border-b border-subtle/40 last:border-0 hover:bg-hover/30 transition-colors">
-                        <td class="py-2.5 text-faint font-mono">{fmtTime(d.timestamp, timeUnits())}</td>
-                        <td class="py-2.5 max-w-[260px]">
-                          <div class="flex flex-col min-w-0" title={canonicalModelId(d.model, d.provider) || '-'}>
-                            <span class="font-medium text-foreground truncate">{resolveModelDisplayName(modelNameMap(), d.model, d.provider) || d.model || '-'}</span>
-                            <Show when={Boolean(d.model && resolveModelDisplayName(modelNameMap(), d.model, d.provider) !== d.model)}>
-                              <span class="text-[10px] text-faint font-mono truncate">{canonicalModelId(d.model, d.provider)}</span>
-                            </Show>
-                          </div>
-                        </td>
-                        <td class="py-2.5"><Badge tone={d.status === 'ok' ? 'green' : 'red'}>{d.status || '-'}</Badge></td>
-                        <td class="py-2.5 text-right tabular-nums">{fmtNum(d.promptTokens ?? 0)}</td>
-                        <td class="py-2.5 text-right tabular-nums">{fmtNum(d.completionTokens ?? 0)}</td>
-                        <td class="py-2.5 text-right text-faint tabular-nums">{d.latencyMs ?? '-'}ms</td>
-                        <td class="py-2.5 text-faint text-[11px] whitespace-nowrap">{d.client ? clientDisplayName(d.client, t) : '-'}</td>
-                        <td class="py-2.5 text-right">
-                          <IconButton
-                            size="sm"
-                            variant="ghost"
-                            type="button"
-                            onClick={() => setSelectedDetail(d)}
-                            title={t('usage.viewDetailTitle')}
-                            aria-label={t('usage.viewDetailTitle')}
-                          >
-                            <IconEye size={14} />
-                          </IconButton>
-                        </td>
-                      </tr>
-                    )}
-                  </For>
-                </tbody>
-              </table>
-            </div>
+            <Table
+              compact
+              columns={detailColumns()}
+              data={store.requestDetails()}
+              keyField={(_, i) => i}
+              class="shadow-none! bg-transparent! border-subtle/60 max-h-[max(12rem,calc(100dvh-320px))] overflow-y-auto"
+            />
             {/* 分页 */}
             <div class="flex flex-wrap items-center justify-between gap-3 mt-4 pt-3 border-t border-subtle/50">
               <span class="text-xs text-faint">
                 {t('usage.totalRecords', { count: store.requestDetailsPagination().totalItems })}
               </span>
-              <div class="flex items-center gap-2">
-                <Button
-                  size="sm" variant="ghost"
-                  disabled={!store.requestDetailsPagination().hasPrev}
-                  onClick={() => store.loadRequestDetails(store.requestDetailsPagination().page - 1, 10)}
-                >{t('common.prevPage')}</Button>
-                <span class="text-xs text-faint font-mono">
-                  {store.requestDetailsPagination().page} / {Math.max(1, store.requestDetailsPagination().totalPages)}
-                </span>
-                <Button
-                  size="sm" variant="ghost"
-                  disabled={!store.requestDetailsPagination().hasNext}
-                  onClick={() => store.loadRequestDetails(store.requestDetailsPagination().page + 1, 10)}
-                >{t('common.nextPage')}</Button>
-              </div>
+              <Pagination
+                page={store.requestDetailsPagination().page}
+                totalPages={Math.max(1, store.requestDetailsPagination().totalPages)}
+                showSummary
+                onChange={p => store.loadRequestDetails(p, 10)}
+              />
             </div>
           </Show>
               </Card>

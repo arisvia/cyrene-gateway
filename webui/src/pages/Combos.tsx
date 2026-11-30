@@ -4,7 +4,7 @@ import { useGatewayStore } from '@/stores/gateway'
 import { reloadModels } from '@/lib/models'
 import { useI18n } from '@/i18n'
 import type { Combo } from '@/types/domain'
-import { Card, Badge, Button, IconButton, Input, Select, Modal, FormField, Empty, PageHeader, IconClose, IconLayers, IconExternalLink, Skeleton, AsyncState, modal } from 'cyrene-ui'
+import { Card, Badge, Button, Input, MultiSelect, Select, Modal, FormField, Empty, PageHeader, IconLayers, IconExternalLink, Skeleton, AsyncState, modal } from 'cyrene-ui'
 
 const Combos: Component = () => {
   const store = useGatewayStore()
@@ -19,7 +19,6 @@ const Combos: Component = () => {
   const [editing, setEditing] = createSignal<Combo | null>(null)
   const [saving, setSaving] = createSignal(false)
   const [form, setForm] = createSignal<{ name: string; kind: string; models: string[] }>({ name: '', kind: 'fallback', models: [] })
-  const [modelPick, setModelPick] = createSignal('')
 
   // 可用模型来自网关统一模型表（含 display_name 与 id），入口刷新时强制回填共享缓存
   const [available, { refetch }] = createResource(reloadModels)
@@ -45,17 +44,6 @@ const Combos: Component = () => {
     setEditing(c)
     setForm({ name: c.name || '', kind: c.kind || 'fallback', models: c.models || [] })
     setOpen(true)
-  }
-
-  function addModel() {
-    const m = modelPick()
-    if (!m) return
-    setForm(f => (f.models.includes(m) ? f : { ...f, models: [...f.models, m] }))
-    setModelPick('')
-  }
-
-  function removeModel(m: string) {
-    setForm(f => ({ ...f, models: f.models.filter(x => x !== m) }))
   }
 
   async function submit() {
@@ -198,40 +186,18 @@ const Combos: Component = () => {
           </FormField>
 
           <FormField label={t('combos.memberModels')} hint={t('combos.memberModelsHint')}>
-            <div class="flex gap-2">
-              <Select
-                class="flex-1 min-w-0"
-                value={modelPick()}
-                options={[
-                  { value: '', label: t('combos.selectModel') },
-                  ...(available() ?? []).map(m => {
-                    const name = m.display_name?.trim() || m.id
-                    return { value: m.id, label: name !== m.id ? `${name} (${m.id})` : m.id }
-                  }),
-                ]}
-                onChange={setModelPick}
-              />
-              <Button variant="secondary" disabled={!modelPick()} onClick={addModel}>{t('combos.add')}</Button>
-            </div>
-            <div class="mt-2 flex flex-wrap gap-1.5">
-              <Show when={form().models.length > 0} fallback={<span class="text-[11px] text-faint">{t('combos.noModelsAdded')}</span>}>
-                <For each={form().models}>
-                  {m => {
-                    const displayName = () => modelNames()[m] || m
-                    const hasDifferentName = () => displayName() !== m
-                    return (
-                      <span class="inline-flex flex-wrap max-w-full min-w-0 items-center gap-1 px-2 py-1 rounded-control bg-surface-inset text-xs wrap-anywhere" title={m}>
-                        <span class="min-w-0 font-medium text-foreground">{displayName()}</span>
-                        <Show when={hasDifferentName()}>
-                          <span class="min-w-0 text-xs text-faint font-mono opacity-80 wrap-anywhere">({m})</span>
-                        </Show>
-                        <IconButton size="sm" variant="ghost" class="text-faint hover:text-danger ml-0.5" onClick={() => removeModel(m)} title={t('combos.remove')} aria-label={t('combos.remove')}><IconClose size={12} /></IconButton>
-                      </span>
-                    )
-                  }}
-                </For>
-              </Show>
-            </div>
+            <MultiSelect
+              values={form().models}
+              onChange={models => setForm(f => ({ ...f, models }))}
+              options={(available() ?? []).map(m => {
+                const name = m.display_name?.trim() || m.id
+                return { value: m.id, label: name !== m.id ? `${name} (${m.id})` : m.id }
+              })}
+              placeholder={t('combos.selectModel')}
+              ariaLabel={t('combos.memberModels')}
+              searchable
+              maxDisplayTags={12}
+            />
           </FormField>
 
           <div class="flex justify-end gap-2 pt-1">

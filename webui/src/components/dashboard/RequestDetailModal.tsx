@@ -1,5 +1,5 @@
 import { type Component, Show, createSignal, createResource } from 'solid-js'
-import { Modal, Badge, Button, Spinner, Segmented, IconMessageSquare, IconSparkles } from 'cyrene-ui'
+import { Modal, Badge, Button, Spinner, Segmented, Descriptions, CodeBlock, IconMessageSquare, IconSparkles } from 'cyrene-ui'
 import { ProviderAvatar } from '@/components/ui'
 import { api } from '@/lib/api'
 import { useI18n } from '@/i18n'
@@ -191,43 +191,22 @@ export const RequestDetailModal: Component<RequestDetailModalProps> = props => {
               </div>
 
               {/* 路由与调度属性列表 */}
-              <div class="rounded-xl border border-subtle/60 bg-surface-inset/30 divide-y divide-subtle/40">
-                <div class="px-4 py-3 flex flex-wrap items-start justify-between gap-x-4 gap-y-1 min-w-0 break-words [overflow-wrap:anywhere]">
-                  <span class="text-faint">{t('requestDetail.properties.provider')}</span>
-                  <span class="font-semibold text-text">{props.item?.provider || '-'}</span>
-                </div>
-                <div class="px-4 py-3 flex flex-wrap items-start justify-between gap-x-4 gap-y-1 min-w-0 break-words [overflow-wrap:anywhere]">
-                  <span class="text-faint">{t('requestDetail.properties.targetModel')}</span>
-                  <span class="font-mono text-text">{props.item?.model || '-'}</span>
-                </div>
-                <div class="px-4 py-3 flex flex-wrap items-start justify-between gap-x-4 gap-y-1 min-w-0 break-words [overflow-wrap:anywhere]">
-                  <span class="text-faint">{t('requestDetail.properties.endpoint')}</span>
-                  <span class="font-mono text-faint">{props.item?.endpoint || '/v1/chat/completions'}</span>
-                </div>
-                <div class="px-4 py-3 flex flex-wrap items-start justify-between gap-x-4 gap-y-1 min-w-0 break-words [overflow-wrap:anywhere]">
-                  <span class="text-faint">{t('requestDetail.properties.client')}</span>
-                  <span class="font-mono text-faint">{clientDisplayWithVersion(detail()?.client, detail()?.clientVersion, t)}</span>
-                </div>
-                {/* Only meaningful as an explanation of an unclassified client. */}
-                {/* Only for the two unparsed buckets: the raw UA explains a
-                    failure to name the client, and is noise beside a real name. */}
-                <Show when={(detail()?.client === 'other' || detail()?.client === 'unknown') && detail()?.clientRaw}>
-                  <div class="px-4 py-3 flex flex-wrap items-start justify-between gap-x-4 gap-y-1 min-w-0 break-words [overflow-wrap:anywhere]">
-                    <span class="text-faint">{t('requestDetail.properties.clientRaw')}</span>
-                    <span class="font-mono text-faint text-[11px]">{detail()!.clientRaw}</span>
-                  </div>
-                </Show>
-                <div class="px-4 py-3 flex flex-wrap items-start justify-between gap-x-4 gap-y-1 min-w-0 break-words [overflow-wrap:anywhere]">
-                  <span class="text-faint">{t('requestDetail.properties.timestamp')}</span>
-                  <span class="font-mono text-faint">{props.item?.timestamp || '-'}</span>
-                </div>
-                <Show when={props.item?.connectionId}>
-                  <div class="px-4 py-3 flex flex-wrap items-start justify-between gap-x-4 gap-y-1 min-w-0 break-words [overflow-wrap:anywhere]">
-                    <span class="text-faint">{t('requestDetail.properties.connectionId')}</span>
-                    <span class="font-mono text-faint">{props.item?.connectionId}</span>
-                  </div>
-                </Show>
-              </div>
+              <Descriptions
+                columns={2}
+                items={[
+                  { label: t('requestDetail.properties.provider'), value: <span class="font-semibold text-text">{props.item?.provider || '-'}</span> },
+                  { label: t('requestDetail.properties.targetModel'), value: <span class="font-mono text-text">{props.item?.model || '-'}</span> },
+                  { label: t('requestDetail.properties.endpoint'), value: <span class="font-mono text-faint">{props.item?.endpoint || '/v1/chat/completions'}</span> },
+                  { label: t('requestDetail.properties.client'), value: <span class="font-mono text-faint">{clientDisplayWithVersion(detail()?.client, detail()?.clientVersion, t)}</span> },
+                  ...(((detail()?.client === 'other' || detail()?.client === 'unknown') && detail()?.clientRaw)
+                    ? [{ label: t('requestDetail.properties.clientRaw'), value: <span class="font-mono text-faint text-[11px]">{detail()!.clientRaw}</span>, span: 2 as const }]
+                    : []),
+                  { label: t('requestDetail.properties.timestamp'), value: <span class="font-mono text-faint">{props.item?.timestamp || '-'}</span> },
+                  ...(props.item?.connectionId
+                    ? [{ label: t('requestDetail.properties.connectionId'), value: <span class="font-mono text-faint">{props.item?.connectionId}</span> }]
+                    : []),
+                ]}
+              />
             </Show>
 
             {/* 2. 输入输出摘要（智能过滤思考） */}
@@ -263,9 +242,12 @@ export const RequestDetailModal: Component<RequestDetailModalProps> = props => {
 
             {/* 3. 原始元数据 JSON */}
             <Show when={activeTab() === 'raw'}>
-              <div class="min-w-0 p-4 rounded-xl bg-control/50 text-text border border-control-border/60 font-mono text-xs leading-relaxed overflow-auto max-h-80 select-text">
-                <pre class="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{JSON.stringify(detail(), null, 2)}</pre>
-              </div>
+              <CodeBlock
+                language="json"
+                wrap
+                maxHeight="20rem"
+                code={JSON.stringify(detail(), null, 2)}
+              />
             </Show>
           </div>
     </Modal>

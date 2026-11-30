@@ -1,6 +1,6 @@
 import { type Component, Show } from 'solid-js'
 import { useI18n } from '@/i18n'
-import { Button, Modal } from 'cyrene-ui'
+import { CodeBlock, CopyButton, Modal, useToast } from 'cyrene-ui'
 
 export interface RawPayload {
   title: string
@@ -11,16 +11,19 @@ export interface RawPayload {
 interface RawJsonModalProps {
   data: () => RawPayload | null
   onClose: () => void
-  onCopy: (text: string, label: string) => void
 }
 
 /** 单轮请求/响应原始报文对照，数据由轮次卡片注入。 */
 const RawJsonModal: Component<RawJsonModalProps> = props => {
   const { t } = useI18n()
+  const toast = useToast()
 
   return (
   <Show when={props.data()}>
-    {data => (
+    {data => {
+      const reqJson = () => JSON.stringify(data().request, null, 2)
+      const resJson = () => JSON.stringify(data().response, null, 2)
+      return (
       <Modal
         open={true}
         title={`${t('playground.rawJsonModalTitle')} - ${data().title}`}
@@ -30,39 +33,42 @@ const RawJsonModal: Component<RawJsonModalProps> = props => {
           <div class="space-y-1.5">
             <div class="flex flex-wrap items-center justify-between gap-2 text-xs font-medium text-muted">
               <span>{t('playground.requestPayload')}</span>
-              <Button
+              <CopyButton
                 variant="ghost"
                 size="sm"
                 class="text-accent"
-                onClick={() => props.onCopy(JSON.stringify(data().request, null, 2), t('playground.copyRequestJson'))}
-              >
-                {t('playground.copyRequestJson')}
-              </Button>
+                text={reqJson()}
+                label={t('playground.copyRequestJson')}
+                onCopied={ok => {
+                  if (ok) toast.success(t('toast.copySuccess', { label: t('playground.copyRequestJson') }))
+                  else toast.info(reqJson())
+                }}
+              />
             </div>
-            <pre class="min-w-0 p-3 bg-code-bg text-text rounded-lg text-xs leading-relaxed font-mono overflow-auto max-h-40 whitespace-pre-wrap break-words [overflow-wrap:anywhere] border border-subtle">
-              {JSON.stringify(data().request, null, 2)}
-            </pre>
+            <CodeBlock copyable={false} wrap maxHeight="10rem" code={reqJson()} />
           </div>
 
           <div class="space-y-1.5">
             <div class="flex flex-wrap items-center justify-between gap-2 text-xs font-medium text-muted">
               <span>{t('playground.responsePayload')}</span>
-              <Button
+              <CopyButton
                 variant="ghost"
                 size="sm"
                 class="text-accent"
-                onClick={() => props.onCopy(JSON.stringify(data().response, null, 2), t('playground.copyResponseJson'))}
-              >
-                {t('playground.copyResponseJson')}
-              </Button>
+                text={resJson()}
+                label={t('playground.copyResponseJson')}
+                onCopied={ok => {
+                  if (ok) toast.success(t('toast.copySuccess', { label: t('playground.copyResponseJson') }))
+                  else toast.info(resJson())
+                }}
+              />
             </div>
-            <pre class="min-w-0 p-3 bg-code-bg text-text rounded-lg text-xs leading-relaxed font-mono overflow-auto max-h-56 whitespace-pre-wrap break-words [overflow-wrap:anywhere] border border-subtle">
-              {JSON.stringify(data().response, null, 2)}
-            </pre>
+            <CodeBlock copyable={false} wrap maxHeight="14rem" code={resJson()} />
           </div>
         </div>
       </Modal>
-    )}
+      )
+    }}
   </Show>
   )
 }

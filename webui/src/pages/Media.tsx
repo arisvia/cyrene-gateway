@@ -1,7 +1,7 @@
 import { type Component, For, Show, createSignal, onMount } from 'solid-js'
 import { A } from '@solidjs/router'
 import { api, apiPost } from '@/lib/api'
-import { Card, Button, Input, FormField, Select, Modal, StatusDot, Alert, PageHeader, Segmented, IconPlug, IconSparkles, IconClipboard, TabTransition, Empty, useToast, copyToClipboard } from 'cyrene-ui'
+import { Card, Button, CodeBlock, Input, FormField, Select, Modal, StatusDot, Alert, PageHeader, Segmented, IconPlug, IconSparkles, IconClipboard, TabTransition, Empty, useToast, copyToClipboard } from 'cyrene-ui'
 import { ProviderAvatar } from '@/components/ui'
 import { useI18n } from '@/i18n'
 
@@ -492,11 +492,14 @@ const Media: Component = () => {
 
           {/* 原始响应 JSON 调试折叠面板 */}
           <Show when={result()}>
-            <div class="pt-2 border-t border-subtle space-y-1.5">
-              <div class="text-[11px] font-semibold text-faint uppercase">{t('media.rawJson')}</div>
-              <pre class="text-xs leading-relaxed font-mono text-foreground whitespace-pre-wrap wrap-anywhere bg-surface-inset p-3 rounded-control max-h-72 overflow-y-auto min-w-0">
-                {JSON.stringify(result(), null, 2)}
-              </pre>
+            <div class="pt-2 border-t border-subtle">
+              <CodeBlock
+                title={t('media.rawJson')}
+                language="json"
+                wrap
+                maxHeight="18rem"
+                code={JSON.stringify(result(), null, 2)}
+              />
             </div>
           </Show>
         </div>

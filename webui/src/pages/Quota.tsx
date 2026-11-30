@@ -2,7 +2,7 @@ import { type Component, For, Show, batch, createSignal, createMemo, createEffec
 import { useGatewayStore } from '@/stores/gateway'
 import { useI18n, type I18nKey, type Locale } from '@/i18n'
 import { api } from '@/lib/api'
-import { Card, Badge, Button, Alert, Empty, Skeleton, Switch, IconSettings, Select, Input, IconChevronLeft, IconChevronRight, IconZap, IconClock, PageHeader } from 'cyrene-ui'
+import { Card, Badge, Button, Alert, Empty, Progress, type ProgressTone, Skeleton, Switch, IconSettings, Select, Input, IconChevronLeft, IconChevronRight, IconZap, IconClock, PageHeader } from 'cyrene-ui'
 import { AuthBadge, ProviderAvatar } from '@/components/ui'
 import { formatNumber } from '@/lib/format'
 import { A } from '@solidjs/router'
@@ -180,12 +180,12 @@ const Quota: Component = () => {
     }
     const isExhausted = () => props.quota.remaining <= 0 && props.quota.total > 0
 
-    const colorClass = () => {
-      if (isExhausted() || pct() <= 0) return { dot: 'bg-danger/80 shadow-xs shadow-danger/50', bar: 'bg-danger/80', text: 'text-danger font-semibold' }
-      if (pct() < 20) return { dot: 'bg-danger shadow-xs shadow-danger/50', bar: 'bg-danger', text: 'text-danger' }
-      if (pct() < 50) return { dot: 'bg-warning shadow-xs shadow-warning/50', bar: 'bg-warning', text: 'text-warning' }
-      if (pct() < 80) return { dot: 'bg-info shadow-xs shadow-info/50', bar: 'bg-info', text: 'text-info' }
-      return { dot: 'bg-success shadow-xs shadow-success/50', bar: 'bg-success', text: 'text-success' }
+    const colorClass = (): { dot: string; tone: ProgressTone; text: string } => {
+      if (isExhausted() || pct() <= 0) return { dot: 'bg-danger/80 shadow-xs shadow-danger/50', tone: 'danger', text: 'text-danger font-semibold' }
+      if (pct() < 20) return { dot: 'bg-danger shadow-xs shadow-danger/50', tone: 'danger', text: 'text-danger' }
+      if (pct() < 50) return { dot: 'bg-warning shadow-xs shadow-warning/50', tone: 'warning', text: 'text-warning' }
+      if (pct() < 80) return { dot: 'bg-info shadow-xs shadow-info/50', tone: 'info', text: 'text-info' }
+      return { dot: 'bg-success shadow-xs shadow-success/50', tone: 'success', text: 'text-success' }
     }
 
     const resetHint = () => {
@@ -249,12 +249,12 @@ const Quota: Component = () => {
           </div>
         </div>
         <div class="flex items-center gap-2.5 min-w-0">
-          <div class="flex-1 min-w-0 h-1 rounded-full bg-control overflow-hidden">
-            <div
-              class={`h-full rounded-full transition-all duration-300 ${colorClass().bar}`}
-              style={{ width: `${Math.min(100, Math.max(0, pct()))}%` }}
-            />
-          </div>
+          <Progress
+            size="sm"
+            value={pct()}
+            tone={colorClass().tone}
+            class="flex-1 min-w-0"
+          />
           <div class="w-16 sm:w-20 shrink-0 text-right">
             <Show when={resetHint()}>
               <span

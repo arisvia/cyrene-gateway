@@ -211,18 +211,20 @@ describe('Settings 页', () => {
     expect(loopGuardSwitch?.getAttribute('aria-checked')).toBe('true')
     expect(text).toContain('排除提供商名单')
     expect(text).toContain('deepseek')
-    expect(text).toContain('+qoder-cn')
-    expect(text).toContain('+codebuddy-cn')
-    expect(text).toContain('+antigravity')
-    expect(text).toContain('+grok-cli')
-    expect(text).not.toContain('+deepseek')
-    expect(text).not.toContain('+openai')
+    expect(text).toContain('+ qoder-cn')
+    expect(text).toContain('+ codebuddy-cn')
+    expect(text).toContain('+ antigravity')
+    expect(text).toContain('+ grok-cli')
+    expect(text).not.toContain('+ deepseek')
+    expect(text).not.toContain('+ openai')
     expect(text).toContain('全部已保存')
-    for (const input of document.querySelectorAll('input[type="password"], input[placeholder*="qoder-cn"]')) {
+    for (const input of document.querySelectorAll('input[type="password"]')) {
       expect(input.parentElement?.classList.contains('grid')).toBe(true)
       expect(input.classList.contains('flex-1')).toBe(false)
       expect(input.classList.contains('min-h-9')).toBe(true)
     }
+    const excludeTagInput = document.querySelector('input[placeholder*="qoder-cn"]')
+    expect(excludeTagInput?.parentElement?.classList.contains('ui-field')).toBe(true)
   })
 
   it('RTK 启用时显示压缩级别选择并在切换为无损清理时自动保存', async () => {
@@ -290,10 +292,7 @@ describe('Settings 页', () => {
     const input = document.body.querySelector('input[placeholder*="qoder-cn"]') as HTMLInputElement
     input.value = 'DeepSeek'
     input.dispatchEvent(new Event('input', { bubbles: true }))
-    await tick()
-
-    const addBtn = Array.from(document.body.querySelectorAll('button')).find(b => b.textContent?.trim() === '添加')
-    addBtn!.click()
+    fireEvent.keyDown(input, { key: 'Enter' })
     await tick()
 
     expect(vi.mocked(apiPatch).mock.calls.length).toBe(patchCallsBefore)
@@ -325,25 +324,20 @@ describe('Settings 页', () => {
     expect(document.body.textContent).toContain('deepseek')
     expect(document.body.textContent).toContain('全部已保存')
 
-    // 输入并添加 ollama
+    // 输入并按 Enter 添加 ollama
     const input = document.body.querySelector('input[placeholder*="qoder-cn"]') as HTMLInputElement
     expect(input).toBeTruthy()
     input.value = 'ollama'
     input.dispatchEvent(new Event('input', { bubbles: true }))
-    await tick()
-
-    const addBtn = Array.from(document.body.querySelectorAll('button')).find(b => b.textContent?.trim() === '添加')
-    expect(addBtn).toBeTruthy()
-    addBtn!.click()
+    fireEvent.keyDown(input, { key: 'Enter' })
     await tick()
 
     expect(document.body.textContent).toContain('ollama')
 
     // 点击移除 deepseek
-    const removeBtns = Array.from(document.body.querySelectorAll('button[title="移除排除"]'))
-    expect(removeBtns.length).toBeGreaterThanOrEqual(1)
-    const deepseekRemoveBtn = removeBtns[0] as HTMLButtonElement
-    deepseekRemoveBtn.click()
+    const deepseekRemoveBtn = document.body.querySelector('button[aria-label="清除 deepseek"]') as HTMLButtonElement | null
+    expect(deepseekRemoveBtn).toBeTruthy()
+    deepseekRemoveBtn!.click()
     await tick()
 
     // deepseek chip 已被移除

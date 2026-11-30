@@ -45,8 +45,6 @@ export const zhCN = {
     activeConns: '活动连接',
     unknown: '未知',
     unknownModel: '未知模型',
-    prevPage: '上一页',
-    nextPage: '下一页',
     noData: '暂无数据',
   },
   nav: {
@@ -120,8 +118,7 @@ export const zhCN = {
   settings: {
     refreshStatsTitle: "刷新统计指标",
     clearCacheTitle: "清空所有内存缓存条目",
-    removeExclude: "移除排除",
-    excludePlaceholder: "输入提供商名称（如 qoder-cn）后回车或点击添加",
+    excludePlaceholder: "输入提供商名称（如 qoder-cn），回车或逗号添加",
     backupFileLabel: "备份文件 (.cyrene.json / .json)",
     backupFileHint: "选择之前导出的网关备份文件",
     restoreStrategyLabel: "恢复策略",
@@ -251,8 +248,6 @@ export const zhCN = {
       tokensSaved: '累计节省 Token',
     },
     tokenSaver: {
-      noExclusions: "暂无排除项（所有提供商均应用 Token 节省规则）",
-      quickAddConfigured: "快速排除 OAuth / CLI 渠道:",
       title: '令牌节省引擎',
       rtkTitle: 'RTK 压缩',
       rtkHint: '清理工具输出中的 ANSI 色码、冗余空行与格式化 JSON，并按所选级别对超长工具结果做首尾截断（当前轮报错输出永不截断）',
@@ -352,7 +347,6 @@ export const zhCN = {
     modelB: "模型 B",
     paramsConfig: "推理参数配置",
     clearConfirm: "确定要清空当前的演练场对话历史吗？",
-    copyDefault: "内容",
     copyAssistant: "助手回复",
     copyModelA: "模型 A 回复",
     copyModelB: "模型 B 回复",
@@ -740,9 +734,6 @@ export const zhCN = {
     memberModels: '成员模型',
     memberModelsHint: '按顺序排列，fallback 模式下靠前的优先',
     selectModel: '选择模型…',
-    add: '添加',
-    noModelsAdded: '尚未添加模型',
-    remove: '移除',
   },
   quota: {
     resetInDays: "{days}d",

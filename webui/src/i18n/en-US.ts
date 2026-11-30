@@ -47,8 +47,6 @@ export const enUS: TranslationDict = {
     activeConns: 'Active Connections',
     unknown: 'Unknown',
     unknownModel: 'Unknown Model',
-    prevPage: 'Previous',
-    nextPage: 'Next',
     noData: 'No Data',
   },
   nav: {
@@ -122,8 +120,7 @@ export const enUS: TranslationDict = {
   settings: {
     refreshStatsTitle: "Refresh statistics",
     clearCacheTitle: "Clear all in-memory cache entries",
-    removeExclude: "Remove exclusion",
-    excludePlaceholder: "Enter a provider name (e.g. qoder-cn) then press Enter or click Add",
+    excludePlaceholder: "Enter a provider name (e.g. qoder-cn), press Enter or comma",
     backupFileLabel: "Backup file (.cyrene.json / .json)",
     backupFileHint: "Choose a previously exported gateway backup",
     restoreStrategyLabel: "Restore strategy",
@@ -253,8 +250,6 @@ export const enUS: TranslationDict = {
       tokensSaved: 'Cumulative Tokens Saved',
     },
     tokenSaver: {
-      noExclusions: "No exclusions (Token Saver applies to all providers)",
-      quickAddConfigured: "Quick exclude OAuth / CLI channels:",
       title: 'Token Saver Engine',
       rtkTitle: 'RTK Compression',
       rtkHint: 'Cleans ANSI codes, redundant blank lines, and pretty JSON from tool outputs, with optional head/tail truncation by level (active-turn errors are never truncated)',
@@ -354,7 +349,6 @@ export const enUS: TranslationDict = {
     modelB: "Model B",
     paramsConfig: "Inference parameters",
     clearConfirm: "Clear the current playground conversation history?",
-    copyDefault: "Content",
     copyAssistant: "Assistant reply",
     copyModelA: "Model A reply",
     copyModelB: "Model B reply",
@@ -742,9 +736,6 @@ export const enUS: TranslationDict = {
     memberModels: 'Member Models',
     memberModelsHint: 'Ordered priority list for fallback routing',
     selectModel: 'Select model...',
-    add: 'Add',
-    noModelsAdded: 'No models added yet',
-    remove: 'Remove',
   },
   quota: {
     resetInDays: "{days}d",

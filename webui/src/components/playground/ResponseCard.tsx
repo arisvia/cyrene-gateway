@@ -2,7 +2,7 @@ import { type Component, Show } from 'solid-js'
 import { useI18n } from '@/i18n'
 import { protocolBadgeTone, protocolLabel } from '@/lib/playgroundRequest'
 import type { AssistantResponse } from '@/stores/playground'
-import { Badge, Card, IconButton, IconClipboard, IconCode } from 'cyrene-ui'
+import { Badge, Card, CopyButton, IconButton, IconCode, useToast } from 'cyrene-ui'
 import { ProviderAvatar } from '@/components/ui'
 import ThinkingBlock from './ThinkingBlock'
 
@@ -18,7 +18,6 @@ interface ResponseCardProps {
   providerId: string
   copyLabel: string
   onViewRaw: () => void
-  onCopy: () => void
 }
 
 const TONES = {
@@ -29,6 +28,7 @@ const TONES = {
 /** 横评模式下的单张回答卡：A 与 B 共用同一版式，只差槽位色调与文案键。 */
 const ResponseCard: Component<ResponseCardProps> = props => {
   const { t } = useI18n()
+  const toast = useToast()
   const resp = () => props.response
   const tone = () => TONES[props.tone]
   const ttft = () => props.response.metrics?.ttftMs
@@ -79,14 +79,16 @@ const ResponseCard: Component<ResponseCardProps> = props => {
               <IconCode size={14} />
             </IconButton>
           </Show>
-          <IconButton
+          <CopyButton
             size="sm"
-            title={props.copyLabel}
-            aria-label={props.copyLabel}
-            onClick={props.onCopy}
-          >
-            <IconClipboard size={14} />
-          </IconButton>
+            text={resp().content || resp().reasoning || ''}
+            ariaLabel={props.copyLabel}
+            onCopied={ok => {
+              const text = resp().content || resp().reasoning || ''
+              if (ok) toast.success(t('toast.copySuccess', { label: props.copyLabel }))
+              else toast.info(text)
+            }}
+          />
         </div>
       </div>
 

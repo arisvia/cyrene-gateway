@@ -5,7 +5,7 @@ import AppearancePanel from '@/components/settings/AppearancePanel'
 import { useSystemOps } from '@/stores/systemOps'
 import SystemOpsPanel from '@/components/settings/SystemOps'
 import {
-  Card, Badge, Button, IconButton, Input, Select, Switch as UISwitch, FormField, Empty, PageHeader, Segmented, StatusDot, TabTransition, Skeleton, AsyncState, modal,
+  Card, Badge, Button, Input, Select, Switch as UISwitch, TagInput, FormField, PageHeader, Segmented, StatusDot, TabTransition, Skeleton, AsyncState, modal,
   IconLock, IconKey, IconZap, IconSparkles, IconInfo,
   IconRotateCcw,
   useToast,
@@ -107,24 +107,9 @@ const Settings: Component = () => {
     }, delay)
   }
 
-  const [excludeInput, setExcludeInput] = createSignal('')
   const excludedProviders = () => {
     const list = store.settings().tokenSaverExclude
     return Array.isArray(list) ? (list as string[]) : []
-  }
-  const addExcludeProvider = async (providerName: string) => {
-    const trimmed = providerName.trim()
-    if (!trimmed) return
-    const current = excludedProviders()
-    const lower = trimmed.toLowerCase()
-    if (!current.some(p => p.toLowerCase() === lower)) {
-      await updateSetting({ tokenSaverExclude: [...current, trimmed] })
-    }
-    setExcludeInput('')
-  }
-  const removeExcludeProvider = async (providerName: string) => {
-    const current = excludedProviders()
-    await updateSetting({ tokenSaverExclude: current.filter(p => p !== providerName) })
   }
   const quickSuggestions = () => {
     const configuredOAuth = store.providers()
@@ -597,83 +582,19 @@ const Settings: Component = () => {
 
           {/* 排除名单模块 */}
           <div class="pt-4 border-t border-subtle/50 space-y-3">
-            <div>
-              <FormField
-                label={t('settings.tokenSaver.exclusionsTitle')}
-                hint={t('settings.tokenSaver.exclusionsHint')}
-              >
-                <span />
-              </FormField>
-            </div>
-
-            <div class="flex flex-wrap items-center gap-1.5 min-w-0 min-h-[38px] py-1">
-              <Show
-                when={excludedProviders().length > 0}
-                fallback={<Empty message={t('settings.tokenSaver.noExclusions')} class="py-2! text-left!" />}
-              >
-                <For each={excludedProviders()}>
-                  {p => (
-                    <span class="inline-flex max-w-full min-w-0 items-center gap-1.5 px-2 py-0.5 rounded bg-control text-foreground text-xs font-mono wrap-anywhere">
-                      <span>{p}</span>
-                      <IconButton
-                        size="sm"
-                        variant="ghost"
-                        type="button"
-                        class="text-muted hover:text-danger"
-                        title={t('settings.removeExclude')}
-                        aria-label={t('settings.removeExclude')}
-                        onClick={() => removeExcludeProvider(p)}
-                      >
-                        &times;
-                      </IconButton>
-                    </span>
-                  )}
-                </For>
-              </Show>
-            </div>
-
-            {/* 输入框与添加按钮 */}
-            <div class="grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_auto] items-center gap-2">
-              <Input
+            <FormField
+              label={t('settings.tokenSaver.exclusionsTitle')}
+              hint={t('settings.tokenSaver.exclusionsHint')}
+            >
+              <TagInput
+                values={excludedProviders()}
+                onChange={vals => void updateSetting({ tokenSaverExclude: vals })}
                 placeholder={t('settings.excludePlaceholder')}
-                class="text-xs"
-                value={excludeInput()}
-                onInput={setExcludeInput}
-                onKeyDown={e => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault()
-                    void addExcludeProvider(excludeInput())
-                  }
-                }}
+                ariaLabel={t('settings.tokenSaver.exclusionsTitle')}
+                suggestions={quickSuggestions().map(name => ({ value: name }))}
+                class="mt-1"
               />
-              <Button
-                size="sm"
-                variant="secondary"
-                class="shrink-0"
-                onClick={() => addExcludeProvider(excludeInput())}
-              >
-                {t('common.add')}
-              </Button>
-            </div>
-
-            <Show when={quickSuggestions().length > 0}>
-              <div class="flex flex-wrap items-center gap-1 text-xs text-faint">
-                <span>{t('settings.tokenSaver.quickAddConfigured')}</span>
-                <For each={quickSuggestions()}>
-                  {name => (
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      type="button"
-                      class="max-w-full min-w-0! h-auto! min-h-8 py-2 whitespace-normal! wrap-anywhere font-mono"
-                      onClick={() => addExcludeProvider(name)}
-                    >
-                      +{name}
-                    </Button>
-                  )}
-                </For>
-              </div>
-            </Show>
+            </FormField>
           </div>
         </Card>
               </div>

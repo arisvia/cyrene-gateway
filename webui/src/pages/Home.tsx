@@ -1,7 +1,7 @@
 import { type Component, For, Show, createSignal, onMount, onCleanup } from 'solid-js'
 import { useGatewayStore } from '@/stores/gateway'
 import { useI18n } from '@/i18n'
-import { Card, Badge, Empty, PageHeader, Button, Input, Textarea, IconCheck, IconEdit, IconLink, IconKey, Modal, FormField, Skeleton, AsyncState, modal, useToast, copyToClipboard } from 'cyrene-ui'
+import { Card, Badge, CopyButton, Empty, PageHeader, Button, Input, TagInput, Textarea, IconCheck, IconEdit, IconLink, IconKey, Modal, FormField, Skeleton, AsyncState, modal, useToast, copyToClipboard } from 'cyrene-ui'
 import type { ApiKey } from '@/types/domain'
 
 const Home: Component = () => {
@@ -11,7 +11,6 @@ const Home: Component = () => {
 
   const [keyName, setKeyName] = createSignal('')
   const [creatingKey, setCreatingKey] = createSignal(false)
-  const [copiedKeyId, setCopiedKeyId] = createSignal<string | null>(null)
   const [copiedEndpoint, setCopiedEndpoint] = createSignal<string | null>(null)
   let copyTimer: number | undefined
   onCleanup(() => {
@@ -65,7 +64,7 @@ const Home: Component = () => {
   // 细粒度规则编辑状态
   const [editingKey, setEditingKey] = createSignal<ApiKey | null>(null)
   const [editName, setEditName] = createSignal('')
-  const [editAllowedModels, setEditAllowedModels] = createSignal('')
+  const [editAllowedModels, setEditAllowedModels] = createSignal<string[]>([])
   const [editRpm, setEditRpm] = createSignal(0)
   const [editSystemPrompt, setEditSystemPrompt] = createSignal('')
   const [savingEdit, setSavingEdit] = createSignal(false)
@@ -73,7 +72,7 @@ const Home: Component = () => {
   const openEdit = (k: ApiKey) => {
     setEditingKey(k)
     setEditName(k.name || '')
-    setEditAllowedModels((k.allowedModels || []).join(', '))
+    setEditAllowedModels(k.allowedModels || [])
     setEditRpm(k.rpm || 0)
     setEditSystemPrompt(k.systemPrompt || '')
   }
@@ -83,13 +82,9 @@ const Home: Component = () => {
     if (!k) return
     setSavingEdit(true)
     try {
-      const models = editAllowedModels()
-        .split(',')
-        .map(m => m.trim())
-        .filter(Boolean)
       await store.updateKey(k.id, {
         name: editName().trim(),
-        allowedModels: models,
+        allowedModels: editAllowedModels(),
         rpm: editRpm(),
         systemPrompt: editSystemPrompt().trim(),
       })
@@ -299,9 +294,7 @@ const Home: Component = () => {
                   }
               >
                 <For each={store.apiKeys()}>
-                  {k => {
-                    const isCopied = () => copiedKeyId() === k.id
-                    return (
+                  {k => (
                         <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-xl border border-subtle bg-card/40 hover:bg-card hover:border-accent/30 transition-all group">
                           <div class="min-w-0 flex-1 space-y-1">
                             <div class="flex items-center gap-2 flex-wrap">
@@ -343,17 +336,17 @@ const Home: Component = () => {
                                 <span>{t('home.rulesBtn')}</span>
                               </span>
                             </Button>
-                            <Button
+                            <CopyButton
+                                text={k.key}
                                 size="sm"
                                 variant="secondary"
-                                onClick={() => {
-                                  copyText(k.key, t('home.copiedKey', { name: k.name || '' }))
-                                  setCopiedKeyId(k.id)
-                                  setTimeout(() => setCopiedKeyId(null), 2000)
+                                label={t('home.copyKey')}
+                                copiedLabel={t('common.copied')}
+                                onCopied={ok => {
+                                  if (ok) toast.success(t('toast.copySuccess', { label: t('home.copiedKey', { name: k.name || '' }) }))
+                                  else toast.info(k.key)
                                 }}
-                            >
-                              {isCopied() ? <span class="flex items-center gap-1"><span>{t('common.copied')}</span><IconCheck size={12} class="text-success" /></span> : t('home.copyKey')}
-                            </Button>
+                            />
                             <Button
                                 size="sm"
                                 variant="danger"
@@ -372,8 +365,7 @@ const Home: Component = () => {
                             </Button>
                           </div>
                         </div>
-                    )
-                  }}
+                  )}
                 </For>
               </Show>
             </div>
@@ -402,11 +394,12 @@ const Home: Component = () => {
             label={t('home.allowedModels')}
             hint={t('home.allowedModelsHint')}
           >
-            <Input
-              value={editAllowedModels()}
-              onInput={setEditAllowedModels}
+            <TagInput
+              values={editAllowedModels()}
+              onChange={setEditAllowedModels}
               placeholder={t('home.allowedModelsPlaceholder')}
-              class="w-full mt-1 font-mono text-xs"
+              ariaLabel={t('home.allowedModels')}
+              class="mt-1"
             />
           </FormField>
 

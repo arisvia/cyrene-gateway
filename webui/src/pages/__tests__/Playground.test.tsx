@@ -3,7 +3,6 @@ import { render, cleanup, fireEvent } from '@solidjs/testing-library'
 import { MemoryRouter, Route } from '@solidjs/router'
 import { api } from '@/lib/api'
 import { t } from '@/i18n'
-import { copyToClipboard } from 'cyrene-ui'
 import { usePlaygroundStore } from '@/stores/playground'
 import Playground from '@/pages/Playground'
 
@@ -13,13 +12,13 @@ vi.mock('@/lib/api', () => ({
 const toastSpy = vi.hoisted(() => ({
   toasts: () => [], success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn(), dismiss: vi.fn(), clear: vi.fn(),
 }))
+const clipboardSpy = vi.hoisted(() => vi.fn(async (_text: string) => undefined))
 vi.mock('cyrene-ui', async importOriginal => {
   const actual = await importOriginal<typeof import('cyrene-ui')>()
   return {
     ...actual,
     toast: toastSpy,
     useToast: () => toastSpy,
-    copyToClipboard: vi.fn(async () => true),
   }
 })
 
@@ -65,7 +64,11 @@ beforeEach(() => {
   store.setStream(false)
   store.setMaxTokens(2048)
   store.setTurnsAll([])
-  vi.mocked(copyToClipboard).mockClear()
+  Object.defineProperty(navigator, 'clipboard', {
+    value: { writeText: clipboardSpy },
+    configurable: true,
+  })
+  clipboardSpy.mockClear()
   for (const fn of [toastSpy.success, toastSpy.info]) fn.mockClear()
 })
 
@@ -142,8 +145,8 @@ describe('Playground 导出代码弹窗', () => {
 
     fireEvent.click(buttonByText(view, t('playground.copyCode'))!)
     await tick()
-    expect(copyToClipboard).toHaveBeenCalledTimes(1)
-    expect(vi.mocked(copyToClipboard).mock.calls[0][0]).toContain('import OpenAI from "openai"')
+    expect(clipboardSpy).toHaveBeenCalledTimes(1)
+    expect(clipboardSpy.mock.calls[0][0]).toContain('import OpenAI from "openai"')
     expect(toastSpy.success).toHaveBeenCalledTimes(1)
   })
 })
@@ -215,17 +218,17 @@ describe('Playground 轮次回答区（拆卡前先钉住）', () => {
     expect(text).toContain(t('playground.generating'))
     // 两张卡各自带一个原始报文入口与一个按槽位命名的复制按钮
     expect(view.getAllByTitle(t('playground.viewRawJson')).length).toBe(2)
-    expect(view.getByTitle(t('playground.copyModelA'))).toBeTruthy()
-    expect(view.getByTitle(t('playground.copyModelB'))).toBeTruthy()
+    expect(view.getByRole('button', { name: t('playground.copyModelA') })).toBeTruthy()
+    expect(view.getByRole('button', { name: t('playground.copyModelB') })).toBeTruthy()
   })
 
   it('单模型卡的复制按钮写出该卡正文', async () => {
     usePlaygroundStore().setTurnsAll([singleTurn()])
     const view = await mount()
     await tick()
-    fireEvent.click(view.getByTitle(t('playground.copyContent')))
+    fireEvent.click(view.getByRole('button', { name: t('playground.copyContent') }))
     await tick()
-    expect(copyToClipboard).toHaveBeenCalledWith('回答正文')
+    expect(clipboardSpy).toHaveBeenCalledWith('回答正文')
   })
   it('存在思考过程时渲染独立思考卡片并支持折叠展开', async () => {
     usePlaygroundStore().setTurnsAll([singleTurn({ content: '最终回答', reasoning: '深度思考步骤' })])
@@ -265,9 +268,9 @@ describe('Playground 轮次回答区（拆卡前先钉住）', () => {
     usePlaygroundStore().setTurnsAll([singleTurn({ content: '', reasoning: '仅有思考' })])
     const view = await mount()
     await tick()
-    fireEvent.click(view.getByTitle(t('playground.copyContent')))
+    fireEvent.click(view.getByRole('button', { name: t('playground.copyContent') }))
     await tick()
-    expect(copyToClipboard).toHaveBeenCalledWith('仅有思考')
+    expect(clipboardSpy).toHaveBeenCalledWith('仅有思考')
   })
 })
 
@@ -297,6 +300,6 @@ describe('Playground 原始报文弹窗', () => {
 
     fireEvent.click(buttonByText(view, t('playground.copyRequestJson'))!)
     await tick()
-    expect(vi.mocked(copyToClipboard).mock.calls[0][0]).toContain('REQ-42')
+    expect(clipboardSpy.mock.calls[0][0]).toContain('REQ-42')
   })
 })
