@@ -321,6 +321,7 @@ const Settings: Component = () => {
               <div class="grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_auto] items-center gap-2.5 pt-1">
                 <Input
                   type="password"
+                  autoComplete="new-password"
                   value={pw()}
                   onInput={setPw}
                   placeholder={t('settings.pwPlaceholder')}

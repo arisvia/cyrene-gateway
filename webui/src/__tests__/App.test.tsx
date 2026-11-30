@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { render, cleanup, fireEvent } from '@solidjs/testing-library'
+import { render, cleanup, fireEvent, waitFor } from '@solidjs/testing-library'
 import App from '@/App'
 import { api } from '@/lib/api'
 import { resetGatewayStoreForTesting } from '@/stores/gateway'
@@ -93,8 +93,7 @@ describe('App 根组件（白屏回归与快捷命令面板）', () => {
     await new Promise(r => setTimeout(r, 20))
 
     fireEvent.keyDown(window, { key: 'Enter' })
-    await new Promise(r => setTimeout(r, 40))
-    expect(window.location.hash).toBe('#/usage')
+    await waitFor(() => expect(window.location.hash).toBe('#/usage'))
   })
 
   it('未登录认证锁定时禁用命令面板入口与快捷键', async () => {

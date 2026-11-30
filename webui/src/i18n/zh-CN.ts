@@ -57,7 +57,6 @@ export const zhCN = {
     groupActions: '快捷操作',
   },
   nav: {
-    openMenu: "打开菜单",
     tagline: "统一 LLM 智能网关",
     groupAccess: '接入',
     groupSystem: '系统',
@@ -753,8 +752,6 @@ export const zhCN = {
     metricsCountSuffix: "{count} 项配额指标",
     inNetworkUsage: "网关网内用量统计",
     requestMark: "请求 {requests} · 标记 {tokens}",
-    prevPage: "上一页",
-    nextPage: "下一页",
     editAccountTitle: "编辑管理此账号",
     noOnlineApiShort: "该供应商暂无官方在线配额接口，调度以网关路由与 Fallback 限流探测为准。",
     remainingTotalTitle: "余量: {remaining} / 总量: {total}{used}",

@@ -86,20 +86,20 @@ export const LoginModal: Component = () => {
 
         {/* 表单 */}
         <form onSubmit={handleSubmit} class="w-full space-y-4">
-          <div class="relative">
-            <Input
-              type="password"
-              class="w-full h-11 pr-10"
-              ariaLabel={isSetup() ? t('login.setupPlaceholder') : t('login.passwordPlaceholder')}
-              placeholder={isSetup() ? t('login.setupPlaceholder') : t('login.passwordPlaceholder')}
-              value={password()}
-              onInput={setPassword}
-              disabled={loading()}
-            />
-            <div class="absolute right-3.5 top-1/2 -translate-y-1/2 text-muted pointer-events-none">
-              <IconLock size={16} />
-            </div>
-          </div>
+          <Input
+            type="password"
+            size="lg"
+            prefix={<IconLock size={16} class="text-muted" />}
+            passwordToggle
+            autoFocus
+            autoComplete={isSetup() ? 'new-password' : 'current-password'}
+            class="w-full"
+            ariaLabel={isSetup() ? t('login.setupPlaceholder') : t('login.passwordPlaceholder')}
+            placeholder={isSetup() ? t('login.setupPlaceholder') : t('login.passwordPlaceholder')}
+            value={password()}
+            onInput={setPassword}
+            disabled={loading()}
+          />
 
           <Button
             type="submit"

@@ -676,6 +676,7 @@ const Playground: Component = () => {
                     <div class="flex-1 basis-48 min-w-0">
                       <Select
                         class="w-full"
+                        searchable
                         value={modelA()}
                         options={modelOptions()}
                         onChange={setModelA}
@@ -695,6 +696,7 @@ const Playground: Component = () => {
                       <div class="flex-1 basis-40 min-w-0">
                         <Select
                           class="w-full"
+                          searchable
                           value={modelA()}
                           options={modelOptions()}
                           onChange={setModelA}
@@ -708,6 +710,7 @@ const Playground: Component = () => {
                       <div class="flex-1 basis-40 min-w-0">
                         <Select
                           class="w-full"
+                          searchable
                           value={modelB()}
                           options={modelOptions()}
                           onChange={setModelB}

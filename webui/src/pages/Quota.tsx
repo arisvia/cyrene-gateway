@@ -2,7 +2,7 @@ import { type Component, For, Show, batch, createSignal, createMemo, createEffec
 import { useGatewayStore } from '@/stores/gateway'
 import { useI18n, type I18nKey, type Locale } from '@/i18n'
 import { api } from '@/lib/api'
-import { Card, Badge, Button, Alert, Empty, Progress, type ProgressTone, Skeleton, Switch, IconSettings, Select, Input, IconChevronLeft, IconChevronRight, IconZap, IconClock, PageHeader } from 'cyrene-ui'
+import { Card, Badge, Button, Alert, Empty, Progress, type ProgressTone, Skeleton, Switch, IconSettings, Select, Input, Pagination, IconZap, IconClock, PageHeader } from 'cyrene-ui'
 import { AuthBadge, ProviderAvatar } from '@/components/ui'
 import { formatNumber } from '@/lib/format'
 import { A } from '@solidjs/router'
@@ -304,27 +304,12 @@ const Quota: Component = () => {
               onInput={v => { setSearch(v); setPage(1); }}
               class="min-w-0 flex-1 basis-40"
             />
-            <div class="flex items-center gap-1.5 text-xs shrink-0 font-mono">
-              <Button
-                size="sm"
-                variant="secondary"
-                disabled={effectivePage() <= 1}
-                onClick={() => setPage(p => Math.max(1, Math.min(p, totalPages()) - 1))}
-                title={t('quota.prevPage')}
-              >
-                <IconChevronLeft size={12} />
-              </Button>
-              <span class="px-1">{effectivePage()} / {totalPages()}</span>
-              <Button
-                size="sm"
-                variant="secondary"
-                disabled={effectivePage() >= totalPages()}
-                onClick={() => setPage(p => Math.min(totalPages(), Math.max(p, 1) + 1))}
-                title={t('quota.nextPage')}
-              >
-                <IconChevronRight size={12} />
-              </Button>
-            </div>
+            <Pagination
+              compact
+              page={effectivePage()}
+              totalPages={totalPages()}
+              onChange={setPage}
+            />
           </div>
         </Show>
 

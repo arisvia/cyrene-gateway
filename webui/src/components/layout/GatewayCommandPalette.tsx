@@ -53,6 +53,7 @@ export const NAV_GROUPS: NavGroupConfig[] = [
       { href: '/media', labelKey: 'nav.media', icon: () => <IconImage class="w-4 h-4 shrink-0" />, keywords: ['media', 'image', 'tts', 'stt', 'video', 'embeddings', '媒体'] },
       { href: '/proxy-pools', labelKey: 'nav.proxies', icon: () => <IconGlobe class="w-4 h-4 shrink-0" />, keywords: ['proxy', 'network', '代理'] },
       { href: '/logs', labelKey: 'nav.logs', icon: () => <IconFileText class="w-4 h-4 shrink-0" />, keywords: ['logs', 'stream', '日志'] },
+      { href: '/settings', labelKey: 'nav.settings', icon: () => <IconSettings class="w-4 h-4 shrink-0" />, keywords: ['settings', 'config', 'rtk', 'cache', 'theme', 'backup', '设置'] },
     ],
   },
 ]
@@ -73,26 +74,16 @@ export const GatewayCommandPalette: Component<GatewayCommandPaletteProps> = prop
 
   const items = createMemo<CommandItem[]>(() => {
     const navGroup = t('cmd.groupNavigation')
-    const navItems: CommandItem[] = [
-      ...NAV_GROUPS.flatMap(g =>
-        g.items.map(item => ({
-          id: `nav:${item.href}`,
-          label: t(item.labelKey),
-          group: navGroup,
-          icon: item.icon(),
-          keywords: item.keywords,
-          onSelect: () => navigate(item.href),
-        })),
-      ),
-      {
-        id: 'nav:/settings',
-        label: t('nav.settings'),
+    const navItems: CommandItem[] = NAV_GROUPS.flatMap(g =>
+      g.items.map(item => ({
+        id: `nav:${item.href}`,
+        label: t(item.labelKey),
         group: navGroup,
-        icon: <IconSettings class="w-4 h-4 shrink-0" />,
-        keywords: ['settings', 'config', 'rtk', 'cache', 'theme', 'backup', '设置'],
-        onSelect: () => navigate('/settings'),
-      },
-    ]
+        icon: item.icon(),
+        keywords: item.keywords,
+        onSelect: () => navigate(item.href),
+      })),
+    )
 
     const providerGroup = t('cmd.groupProviders')
     const providerItems: CommandItem[] = store.providers().map(p => ({

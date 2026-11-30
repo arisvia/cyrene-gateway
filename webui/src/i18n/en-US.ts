@@ -59,7 +59,6 @@ export const enUS: TranslationDict = {
     groupActions: 'Quick Actions',
   },
   nav: {
-    openMenu: "Open Menu",
     tagline: "Unified LLM Gateway",
     groupAccess: 'Access',
     groupSystem: 'System',
@@ -755,8 +754,6 @@ export const enUS: TranslationDict = {
     metricsCountSuffix: "{count} quota metrics",
     inNetworkUsage: "In-network usage statistics",
     requestMark: "Requests {requests} · Tokens {tokens}",
-    prevPage: "Previous page",
-    nextPage: "Next page",
     editAccountTitle: "Edit and manage this account",
     noOnlineApiShort: "This provider exposes no official online quota API; scheduling relies on gateway routing and fallback probe throttling.",
     remainingTotalTitle: "Remaining: {remaining} / Total: {total}{used}",
