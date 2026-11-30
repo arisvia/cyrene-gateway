@@ -5,6 +5,7 @@
 (function () {
   try {
     if (localStorage.getItem('cyrene-theme') === 'light') document.documentElement.classList.add('light');
+    if (localStorage.getItem('cyrene-theme') === 'dark') document.documentElement.classList.remove('light');
     const tc = localStorage.getItem('cyrene-theme-color');
     if (tc) document.documentElement.dataset.themeColor = tc;
     const bgCfg = JSON.parse(localStorage.getItem('cyrene_wallpaper_config') || '{}');

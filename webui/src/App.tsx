@@ -159,6 +159,7 @@ const App: Component = () => {
           ambient
           stickyTopBar
           collapseStorageKey="cyrene-sidebar-collapsed"
+          scrollStorageKey="cyrene-shell-scroll"
           transparent={bgStore.hasCustomBg()}
           backgroundLayer={bgStore.hasCustomBg() ? <WallpaperLayer /> : undefined}
           brand={<Brand />}
