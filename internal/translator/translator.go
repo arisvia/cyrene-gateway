@@ -350,9 +350,11 @@ func openAIToClaude(model string, body map[string]any, stream bool) (map[string]
 			if !ok {
 				continue
 			}
-			inputSchema := fn["parameters"]
+			inputSchema, _ := fn["parameters"].(map[string]any)
 			if inputSchema == nil {
 				inputSchema = map[string]any{"type": "object", "properties": map[string]any{}}
+			} else {
+				inputSchema = NormalizeClaudeToolSchema(inputSchema)
 			}
 			claudeTool := map[string]any{
 				"name":         fn["name"],

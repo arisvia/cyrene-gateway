@@ -1701,3 +1701,105 @@ func TestGeminiToOpenAIResponse_StopWithToolCallsBecomesToolCalls(t *testing.T) 
 		t.Fatalf("expected finish_reason=tool_calls when functionCall present, got %v", fr)
 	}
 }
+
+// Anthropic rejects tool input_schema without a top-level type:object. Agent
+// clients ship top-level oneOf/anyOf/allOf unions (Codex Desktop → Claude got
+// a hard 400 upstream, new-api#8476); the root must be flattened, nested
+// unions must survive.
+func TestOpenAIToClaude_TopLevelUnionToolSchemaFlattened(t *testing.T) {
+	cases := []struct {
+		name   string
+		schema map[string]any
+		want   string // a property that must survive on the root
+	}{
+		{
+			name: "oneOf",
+			schema: map[string]any{
+				"oneOf": []any{
+					map[string]any{"type": "object", "properties": map[string]any{"query": map[string]any{"type": "string"}}},
+					map[string]any{"type": "null"},
+				},
+			},
+			want: "query",
+		},
+		{
+			name: "anyOf",
+			schema: map[string]any{
+				"anyOf": []any{
+					map[string]any{"type": "object", "properties": map[string]any{"path": map[string]any{"type": "string"}}},
+					map[string]any{"type": "object", "properties": map[string]any{"url": map[string]any{"type": "string"}}},
+				},
+			},
+			want: "path",
+		},
+		{
+			name: "allOf",
+			schema: map[string]any{
+				"allOf": []any{
+					map[string]any{"type": "object", "properties": map[string]any{"a": map[string]any{"type": "string"}}},
+					map[string]any{"type": "object", "properties": map[string]any{"b": map[string]any{"type": "string"}}},
+				},
+			},
+			want: "b",
+		},
+		{
+			name:   "bareNonObject",
+			schema: map[string]any{"type": "string"},
+			want:   "",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			body := map[string]any{
+				"model":    "claude-sonnet-4",
+				"messages": []any{map[string]any{"role": "user", "content": "hi"}},
+				"tools": []any{map[string]any{
+					"type": "function",
+					"function": map[string]any{
+						"name":       "lookup",
+						"parameters": tc.schema,
+					},
+				}},
+			}
+			res, err := openAIToClaude("claude-sonnet-4", body, false)
+			if err != nil {
+				t.Fatalf("openAIToClaude failed: %v", err)
+			}
+			schema := res["tools"].([]any)[0].(map[string]any)["input_schema"].(map[string]any)
+			if schema["type"] != "object" {
+				t.Fatalf("root type must be object, got %#v", schema)
+			}
+			props, ok := schema["properties"].(map[string]any)
+			if !ok {
+				t.Fatalf("root properties must be a map, got %#v", schema)
+			}
+			for _, kw := range []string{"oneOf", "anyOf", "allOf"} {
+				if _, present := schema[kw]; present {
+					t.Fatalf("root %s must be flattened away, got %#v", kw, schema)
+				}
+			}
+			if tc.want != "" {
+				if _, ok := props[tc.want]; !ok {
+					t.Fatalf("expected property %q to survive flattening, got %#v", tc.want, props)
+				}
+			}
+		})
+	}
+}
+
+func TestNormalizeClaudeToolSchema_NestedUnionsPreserved(t *testing.T) {
+	schema := map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"value": map[string]any{"anyOf": []any{
+				map[string]any{"type": "string"},
+				map[string]any{"type": "number"},
+			}},
+		},
+	}
+	out := NormalizeClaudeToolSchema(schema)
+	value := out["properties"].(map[string]any)["value"].(map[string]any)
+	if _, ok := value["anyOf"]; !ok {
+		t.Fatalf("nested anyOf must survive (Anthropic accepts unions below the root), got %#v", value)
+	}
+}

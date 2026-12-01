@@ -177,45 +177,50 @@ func mergeAllOf(obj map[string]any) {
 
 func mergeAllOfWalk(obj map[string]any, isSchema bool) {
 	if isSchema {
-		if allOfRaw, ok := obj["allOf"]; ok {
-			if allOf, ok := allOfRaw.([]any); ok {
-				mergedProps := map[string]any{}
-				var mergedRequired []any
+		mergeAllOfNode(obj)
+	}
+	walkChildren(obj, isSchema, mergeAllOfWalk)
+}
 
-				for _, itemRaw := range allOf {
-					item, ok := itemRaw.(map[string]any)
-					if !ok {
-						continue
-					}
-					if props, ok := item["properties"].(map[string]any); ok {
-						maps.Copy(mergedProps, props)
-					}
-					if req, ok := item["required"].([]any); ok {
-						for _, r := range req {
-							if !slices.Contains(mergedRequired, r) {
-								mergedRequired = append(mergedRequired, r)
-							}
+// mergeAllOfNode folds one schema node's allOf members into the node itself.
+func mergeAllOfNode(obj map[string]any) {
+	if allOfRaw, ok := obj["allOf"]; ok {
+		if allOf, ok := allOfRaw.([]any); ok {
+			mergedProps := map[string]any{}
+			var mergedRequired []any
+
+			for _, itemRaw := range allOf {
+				item, ok := itemRaw.(map[string]any)
+				if !ok {
+					continue
+				}
+				if props, ok := item["properties"].(map[string]any); ok {
+					maps.Copy(mergedProps, props)
+				}
+				if req, ok := item["required"].([]any); ok {
+					for _, r := range req {
+						if !slices.Contains(mergedRequired, r) {
+							mergedRequired = append(mergedRequired, r)
 						}
 					}
 				}
+			}
 
-				delete(obj, "allOf")
-				if len(mergedProps) > 0 {
-					existing, _ := obj["properties"].(map[string]any)
-					if existing == nil {
-						existing = map[string]any{}
-					}
-					maps.Copy(existing, mergedProps)
-					obj["properties"] = existing
+			delete(obj, "allOf")
+			if len(mergedProps) > 0 {
+				existing, _ := obj["properties"].(map[string]any)
+				if existing == nil {
+					existing = map[string]any{}
 				}
-				if len(mergedRequired) > 0 {
-					existingReq, _ := obj["required"].([]any)
-					obj["required"] = append(existingReq, mergedRequired...)
-				}
+				maps.Copy(existing, mergedProps)
+				obj["properties"] = existing
+			}
+			if len(mergedRequired) > 0 {
+				existingReq, _ := obj["required"].([]any)
+				obj["required"] = append(existingReq, mergedRequired...)
 			}
 		}
 	}
-	walkChildren(obj, isSchema, mergeAllOfWalk)
 }
 
 func flattenAnyOfOneOf(obj map[string]any) {
@@ -224,29 +229,35 @@ func flattenAnyOfOneOf(obj map[string]any) {
 
 func flattenAnyOfOneOfWalk(obj map[string]any, isSchema bool) {
 	if isSchema {
-		for _, keyword := range []string{"anyOf", "oneOf"} {
-			if raw, ok := obj[keyword]; ok {
-				if arr, ok := raw.([]any); ok && len(arr) > 0 {
-					var nonNull []map[string]any
-					for _, itemRaw := range arr {
-						item, ok := itemRaw.(map[string]any)
-						if !ok {
-							continue
-						}
-						if t, _ := item["type"].(string); t != "null" {
-							nonNull = append(nonNull, item)
-						}
+		flattenAnyOfOneOfNode(obj)
+	}
+	walkChildren(obj, isSchema, flattenAnyOfOneOfWalk)
+}
+
+// flattenAnyOfOneOfNode replaces one schema node's anyOf/oneOf union with its
+// most informative non-null candidate.
+func flattenAnyOfOneOfNode(obj map[string]any) {
+	for _, keyword := range []string{"anyOf", "oneOf"} {
+		if raw, ok := obj[keyword]; ok {
+			if arr, ok := raw.([]any); ok && len(arr) > 0 {
+				var nonNull []map[string]any
+				for _, itemRaw := range arr {
+					item, ok := itemRaw.(map[string]any)
+					if !ok {
+						continue
 					}
-					if len(nonNull) > 0 {
-						selected := nonNull[selectBestSchema(nonNull)]
-						delete(obj, keyword)
-						maps.Copy(obj, selected)
+					if t, _ := item["type"].(string); t != "null" {
+						nonNull = append(nonNull, item)
 					}
+				}
+				if len(nonNull) > 0 {
+					selected := nonNull[selectBestSchema(nonNull)]
+					delete(obj, keyword)
+					maps.Copy(obj, selected)
 				}
 			}
 		}
 	}
-	walkChildren(obj, isSchema, flattenAnyOfOneOfWalk)
 }
 
 func flattenTypeArrays(obj map[string]any) {
@@ -415,4 +426,30 @@ func selectBestSchema(items []map[string]any) int {
 		}
 	}
 	return bestIdx
+}
+
+// NormalizeClaudeToolSchema forces a tool input schema into the shape the
+// Anthropic Messages API demands: a top-level `type: "object"`. Agent clients
+// (Codex Desktop through a Claude upstream, MCP tool bridges) routinely ship
+// top-level oneOf/anyOf/allOf unions, which Anthropic rejects with
+// "input_schema.type: Field required" (new-api#8476 parity). Only the root is
+// normalized — nested unions stay untouched because Anthropic accepts them
+// below the root, unlike the Gemini cleaner which strips the whole tree.
+// A root that already declares type "object" passes through untouched.
+func NormalizeClaudeToolSchema(schema map[string]any) map[string]any {
+	if schema == nil {
+		return nil
+	}
+	if t, _ := schema["type"].(string); t == "object" {
+		return schema
+	}
+	mergeAllOfNode(schema)
+	flattenAnyOfOneOfNode(schema)
+	if t, _ := schema["type"].(string); t != "object" {
+		schema["type"] = "object"
+	}
+	if _, ok := schema["properties"].(map[string]any); !ok {
+		schema["properties"] = map[string]any{}
+	}
+	return schema
 }
