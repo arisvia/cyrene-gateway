@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -71,13 +72,13 @@ func TestAbandonedRequestsAreAudited(t *testing.T) {
 		}
 
 		w := postChat(t, srv, "opencode/audit-noauth")
-		if w.Code != http.StatusServiceUnavailable {
-			t.Fatalf("expected 503, got %d: %s", w.Code, w.Body.String())
+		if w.Code != http.StatusNotFound {
+			t.Fatalf("expected 404 model_not_found (persistent empty pool), got %d: %s", w.Code, w.Body.String())
 		}
 
 		row := auditRow(t, database, "opencode", "audit-noauth")
-		if row["status"] != "503" {
-			t.Errorf("status=%v, want 503", row["status"])
+		if row["status"] != "404" {
+			t.Errorf("status=%v, want 404", row["status"])
 		}
 		if reason, _ := row["error"].(string); reason == "" {
 			t.Error("abandoned row carries no reason, so the panel cannot explain the failure")
@@ -180,4 +181,77 @@ func postChatCanceled(t *testing.T, srv *Server, body []byte) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("handler did not return after the client canceled")
 	}
+}
+
+// Retry semantics split persistent from transient failures (new-api#8480 parity):
+// an unknown model or an empty pool answers 404 model_not_found so SDKs stop
+// retrying; a pool that is merely cooling answers 503 with Retry-After pointing
+// at the soonest recovery, capped at the backoff ceiling.
+func TestUnavailablePoolRetrySemantics(t *testing.T) {
+	t.Run("unknown model is 404 model_not_found", func(t *testing.T) {
+		srv, _ := setupTestServer(t)
+		w := postChat(t, srv, "no-such-provider/no-such-model")
+		if w.Code != http.StatusNotFound {
+			t.Fatalf("expected 404, got %d: %s", w.Code, w.Body.String())
+		}
+		var body struct {
+			Error struct {
+				Code string `json:"code"`
+				Type string `json:"type"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		if body.Error.Code != "model_not_found" {
+			t.Errorf("code=%q, want model_not_found so SDKs classify it terminal", body.Error.Code)
+		}
+	})
+
+	t.Run("cooling pool is 503 with Retry-After", func(t *testing.T) {
+		srv, database := setupTestServer(t)
+		conn := &model.ProviderConnection{
+			ID: "opencode-cool", Provider: "opencode", AuthType: "api-key", IsActive: true,
+			Data: model.ConnectionData{
+				APIKey:           "sk-test",
+				RateLimitedUntil: time.Now().Add(90 * time.Second).UTC().Format(time.RFC3339),
+			},
+		}
+		if err := database.CreateConnection(conn); err != nil {
+			t.Fatalf("create connection: %v", err)
+		}
+
+		w := postChat(t, srv, "opencode/audit-cooling")
+		if w.Code != http.StatusServiceUnavailable {
+			t.Fatalf("expected 503 for a transient cooling pool, got %d: %s", w.Code, w.Body.String())
+		}
+		ra := w.Header().Get("Retry-After")
+		secs, err := strconv.Atoi(ra)
+		if err != nil || secs < 60 || secs > 91 {
+			t.Errorf("Retry-After=%q, want ~90s until the soonest cooldown expiry", ra)
+		}
+	})
+
+	t.Run("Retry-After is capped at the backoff ceiling", func(t *testing.T) {
+		srv, database := setupTestServer(t)
+		conn := &model.ProviderConnection{
+			ID: "opencode-tos", Provider: "opencode", AuthType: "api-key", IsActive: true,
+			Data: model.ConnectionData{
+				APIKey:           "sk-test",
+				RateLimitedUntil: time.Now().Add(24 * time.Hour).UTC().Format(time.RFC3339),
+			},
+		}
+		if err := database.CreateConnection(conn); err != nil {
+			t.Fatalf("create connection: %v", err)
+		}
+
+		w := postChat(t, srv, "opencode/audit-parked")
+		if w.Code != http.StatusServiceUnavailable {
+			t.Fatalf("expected 503, got %d", w.Code)
+		}
+		secs, err := strconv.Atoi(w.Header().Get("Retry-After"))
+		if err != nil || secs > 300 {
+			t.Errorf("Retry-After=%q must be capped at 300s, not a 24h park", w.Header().Get("Retry-After"))
+		}
+	})
 }

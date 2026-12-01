@@ -106,7 +106,7 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 	// Resolve model
 	modelInfo, err := provider.ResolveModel(modelStr, s.DB)
 	if err != nil || modelInfo.Provider == "" {
-		writeAnthropicError(w, http.StatusBadRequest, fmt.Sprintf("cannot resolve model: %s", modelStr))
+		writeAnthropicError(w, http.StatusNotFound, fmt.Sprintf("cannot resolve model: %s", modelStr))
 		return
 	}
 	if provider.IsModelDisabled(modelStr, s.DB) || provider.IsModelDisabled(modelInfo.Provider+"/"+modelInfo.Model, s.DB) {
@@ -159,7 +159,7 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 
 	providerInfo, ok := provider.GetProvider(modelInfo.Provider)
 	if !ok {
-		writeAnthropicError(w, http.StatusBadRequest, fmt.Sprintf("unknown provider: %s", modelInfo.Provider))
+		writeAnthropicError(w, http.StatusNotFound, fmt.Sprintf("unknown provider: %s", modelInfo.Provider))
 		return
 	}
 	// If the provider does not support native Anthropic Messages API (e.g. Qoder, Antigravity, OpenAI, DeepSeek),
@@ -173,7 +173,7 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 
 	conns, err := s.DB.ListConnectionsByProvider(modelInfo.Provider)
 	if err != nil || len(conns) == 0 {
-		writeAnthropicError(w, http.StatusServiceUnavailable, fmt.Sprintf("no active credentials for provider: %s", modelInfo.Provider))
+		writeAnthropicError(w, http.StatusNotFound, fmt.Sprintf("no active credentials for provider: %s", modelInfo.Provider))
 		return
 	}
 
@@ -182,6 +182,7 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 	// delegate to the chat pipeline, which walks its own account pool.
 	conn := s.selectAvailableConnection(conns, modelInfo.Model, nil, sessionKey)
 	if conn == nil {
+		setPoolRetryAfter(w, conns)
 		writeAnthropicError(w, http.StatusServiceUnavailable, fmt.Sprintf("all accounts rate-limited for provider: %s", modelInfo.Provider))
 		return
 	}
@@ -261,6 +262,7 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if lastStatus == 0 {
+		setPoolRetryAfter(w, conns)
 		writeAnthropicError(w, http.StatusServiceUnavailable, fmt.Sprintf("no eligible accounts for provider: %s", modelInfo.Provider))
 		return
 	}

@@ -318,9 +318,7 @@ func (s *Server) tryNativeResponsesPassthrough(
 		if hasNonNativeActive {
 			return false
 		}
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
-			"error": fmt.Sprintf("all accounts rate-limited for provider: %s", modelInfo.Provider),
-		})
+		writePoolUnavailable503(w, fmt.Sprintf("all accounts rate-limited for provider: %s", modelInfo.Provider), nativeConns)
 		return true
 	}
 	s.tryRefreshToken(conn)
@@ -981,9 +979,7 @@ func (s *Server) tryNativeGeminiPassthrough(
 		if hasNonNativeActive {
 			return false
 		}
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
-			"error": fmt.Sprintf("all accounts rate-limited for provider: %s", modelInfo.Provider),
-		})
+		writePoolUnavailable503(w, fmt.Sprintf("all accounts rate-limited for provider: %s", modelInfo.Provider), nativeConns)
 		return true
 	}
 	s.tryRefreshToken(conn)

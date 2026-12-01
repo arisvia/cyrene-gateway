@@ -121,8 +121,8 @@ func TestChatCompletionsNoCredentials(t *testing.T) {
 	w := httptest.NewRecorder()
 	srv.Handler.ServeHTTP(w, req)
 
-	if w.Code != http.StatusServiceUnavailable {
-		t.Fatalf("expected 503, got %d", w.Code)
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 model_not_found for a provider with no connections, got %d", w.Code)
 	}
 }
 

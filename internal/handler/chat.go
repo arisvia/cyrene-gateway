@@ -367,7 +367,7 @@ func (s *Server) handleSingleModelChat(w http.ResponseWriter, r *http.Request, r
 	// Resolve model to provider + model name
 	modelInfo, err := provider.ResolveModel(req.Model, s.DB)
 	if err != nil || modelInfo.Provider == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("cannot resolve model: %s", req.Model)})
+		writeModelNotFoundError(w, fmt.Sprintf("cannot resolve model: %s", req.Model))
 		return
 	}
 	if provider.IsModelDisabled(modelInfo.Provider+"/"+modelInfo.Model, s.DB) {
@@ -377,7 +377,7 @@ func (s *Server) handleSingleModelChat(w http.ResponseWriter, r *http.Request, r
 	// Get provider info
 	providerInfo, ok := provider.GetProvider(modelInfo.Provider)
 	if !ok {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("unknown provider: %s", modelInfo.Provider)})
+		writeModelNotFoundError(w, fmt.Sprintf("unknown provider: %s", modelInfo.Provider))
 		return
 	}
 
@@ -392,8 +392,8 @@ func (s *Server) handleSingleModelChat(w http.ResponseWriter, r *http.Request, r
 
 	if len(conns) == 0 {
 		reason := fmt.Sprintf("no active credentials for provider: %s", modelInfo.Provider)
-		s.saveAbandonedRequestDetail(r, req, modelInfo, "", resolveRequestEndpoint(r, "/v1/chat/completions"), startedAt, http.StatusServiceUnavailable, reason)
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": reason})
+		s.saveAbandonedRequestDetail(r, req, modelInfo, "", resolveRequestEndpoint(r, "/v1/chat/completions"), startedAt, http.StatusNotFound, reason)
+		writeModelNotFoundError(w, reason)
 		return
 	}
 
@@ -470,14 +470,14 @@ func (s *Server) handleSingleModelChat(w http.ResponseWriter, r *http.Request, r
 		if len(tried) == 0 {
 			reason := fmt.Sprintf("all accounts rate-limited for provider: %s", modelInfo.Provider)
 			s.saveAbandonedRequestDetail(r, req, modelInfo, "", endpoint, startedAt, http.StatusServiceUnavailable, reason)
-			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": reason})
+			writePoolUnavailable503(w, reason, conns)
 			return
 		}
 		// Every attempt failed without producing an HTTP status (specialized
 		// executors report their own terminal frames or a bare retryable flag).
 		reason := fmt.Sprintf("all accounts unavailable for provider: %s", modelInfo.Provider)
 		s.saveAbandonedRequestDetail(r, req, modelInfo, lastConnID, endpoint, startedAt, http.StatusServiceUnavailable, reason)
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": reason})
+		writePoolUnavailable503(w, reason, conns)
 		return
 	}
 	// Every account failed the same way: surface the last upstream error.

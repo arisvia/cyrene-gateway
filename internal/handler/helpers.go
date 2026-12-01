@@ -4,10 +4,15 @@ import (
 	"bytes"
 	"encoding/hex"
 	"encoding/json"
+	"math"
 	"net/http"
 	"runtime/debug"
+	"strconv"
 	"strings"
+	"time"
 
+	"github.com/arisvia/cyrene-gateway/internal/model"
+	"github.com/arisvia/cyrene-gateway/internal/provider"
 	"github.com/google/uuid"
 )
 
@@ -75,6 +80,71 @@ func wrapErrorWithHint(statusCode int, errBody []byte, providerID string) []byte
 		},
 	})
 	return out
+}
+
+// writeModelNotFoundError emits the OpenAI-shaped 404 SDKs classify as terminal.
+// A model no catalog knows, or a provider with zero enabled connections, is a
+// persistent state — answering 503/400 there made SDKs retry a request that can
+// never succeed (new-api#8480 parity). Transient pool exhaustion stays 503.
+func writeModelNotFoundError(w http.ResponseWriter, message string) {
+	writeJSON(w, http.StatusNotFound, map[string]any{
+		"error": map[string]string{
+			"message": message,
+			"type":    "invalid_request_error",
+			"code":    "model_not_found",
+		},
+	})
+}
+
+// poolRetryAfter computes the soonest cooldown expiry across an active pool,
+// so a fully cooling pool can tell the client when retrying makes sense.
+// Zero means no account carries a future expiry (quota/model locks): the
+// caller falls back to the transient-cooldown hint instead.
+func poolRetryAfter(conns []model.ProviderConnection) time.Duration {
+	var soonest time.Time
+	now := time.Now()
+	for i := range conns {
+		until, err := time.Parse(time.RFC3339, conns[i].Data.RateLimitedUntil)
+		if err != nil || !until.After(now) {
+			continue
+		}
+		if soonest.IsZero() || until.Before(soonest) {
+			soonest = until
+		}
+	}
+	if soonest.IsZero() {
+		return 0
+	}
+	return soonest.Sub(now)
+}
+
+// setPoolRetryAfter stamps Retry-After from the soonest cooldown expiry across
+// the pool, capped at the backoff ceiling — a TOS-parked account must not tell
+// clients to come back in 24 hours. No future expiry (quota/model locks only)
+// falls back to the transient-cooldown hint. Protocol-specific writers own the
+// body; this helper only speaks the shared header.
+func setPoolRetryAfter(w http.ResponseWriter, conns []model.ProviderConnection) {
+	wait := poolRetryAfter(conns)
+	if wait <= 0 {
+		wait = provider.TransientCooldown
+	}
+	if wait > provider.BackoffMax {
+		wait = provider.BackoffMax
+	}
+	w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(wait.Seconds()))))
+}
+
+// writePoolUnavailable503 answers "every account is cooling down": a transient
+// state, so 503 + Retry-After pointing at the soonest recovery.
+func writePoolUnavailable503(w http.ResponseWriter, message string, conns []model.ProviderConnection) {
+	setPoolRetryAfter(w, conns)
+	writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+		"error": map[string]string{
+			"message": message,
+			"type":    "server_error",
+			"code":    "accounts_unavailable",
+		},
+	})
 }
 
 // isSSEComment reports whether an SSE line is a comment/keepalive frame, i.e. it

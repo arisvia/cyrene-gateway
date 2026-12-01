@@ -139,6 +139,18 @@ func (s *Server) resolveMediaPool(providerID, modelName string) ([]model.Provide
 	return conns, first
 }
 
+// writeMediaPoolUnavailable splits the two reasons resolveMediaPool returns a
+// nil first account: an empty pool (no enabled connection) is persistent, so it
+// answers 404 model_not_found; a populated pool where every account is cooling
+// is transient, so it answers 503 + Retry-After (chat-pipeline parity).
+func (s *Server) writeMediaPoolUnavailable(w http.ResponseWriter, conns []model.ProviderConnection, providerID string) {
+	if len(conns) == 0 {
+		writeModelNotFoundError(w, fmt.Sprintf("no active credentials for provider: %s", providerID))
+		return
+	}
+	writePoolUnavailable503(w, fmt.Sprintf("all accounts rate-limited for provider: %s", providerID), conns)
+}
+
 // writeMediaTerminal renders a terminal upstream error or pool exhaustion.
 func writeMediaTerminal(w http.ResponseWriter, status int, errBody []byte, providerID string) {
 	if status == 0 {

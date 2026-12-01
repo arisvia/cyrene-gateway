@@ -77,7 +77,7 @@ func (s *Server) handleComboChat(w http.ResponseWriter, r *http.Request, req Cha
 		modelInfo, err := provider.ResolveModel(modelStr, s.DB)
 		if err != nil || modelInfo.Provider == "" {
 			lastError = fmt.Sprintf("cannot resolve model: %s", modelStr)
-			lastStatus = 400
+			lastStatus = http.StatusNotFound
 			continue
 		}
 
@@ -91,14 +91,14 @@ func (s *Server) handleComboChat(w http.ResponseWriter, r *http.Request, req Cha
 		providerInfo, ok := provider.GetProvider(modelInfo.Provider)
 		if !ok {
 			lastError = fmt.Sprintf("unknown provider: %s", modelInfo.Provider)
-			lastStatus = 400
+			lastStatus = http.StatusNotFound
 			continue
 		}
 
 		conns, err := s.DB.ListConnectionsByProvider(modelInfo.Provider)
 		if err != nil || len(conns) == 0 {
 			lastError = fmt.Sprintf("no credentials for provider: %s", modelInfo.Provider)
-			lastStatus = 503
+			lastStatus = http.StatusNotFound
 			continue
 		}
 

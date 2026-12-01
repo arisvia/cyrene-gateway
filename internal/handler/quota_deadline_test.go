@@ -117,7 +117,9 @@ func TestPersistQuotaDeadlineKeepsLastKnownOnFailure(t *testing.T) {
 	}
 
 	good := usage.QuotaResult{Quotas: map[string]usage.Quota{
-		"pack": {Used: 1, Total: 100, Remaining: 99, ResetAt: "2026-12-01T00:00:00Z"},
+		// Relative to now: a hardcoded date silently expires and the stale-snapshot
+		// filter (correctly) refuses to store a past reset.
+		"pack": {Used: 1, Total: 100, Remaining: 99, ResetAt: time.Now().Add(24 * time.Hour).UTC().Format(time.RFC3339)},
 	}}
 	srv.persistQuotaDeadline(&conn, good)
 

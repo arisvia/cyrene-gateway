@@ -335,7 +335,7 @@ func TestMessagesErrorsUseAnthropicShapeAndDirectivesWork(t *testing.T) {
 	}{
 		{"invalid_json", "{not json", http.StatusBadRequest},
 		{"missing_model", `{"messages":[{"role":"user","content":"hi"}]}`, http.StatusBadRequest},
-		{"no_creds", `{"model":"anthropic/claude-sonnet-4-6","messages":[{"role":"user","content":"hi"}]}`, http.StatusServiceUnavailable},
+		{"no_creds", `{"model":"anthropic/claude-sonnet-4-6","messages":[{"role":"user","content":"hi"}]}`, http.StatusNotFound},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := httptest.NewRecorder()

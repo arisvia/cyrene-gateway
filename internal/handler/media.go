@@ -141,7 +141,7 @@ func (s *Server) handleImageGeneration(w http.ResponseWriter, r *http.Request) {
 	}
 	modelInfo, err := s.resolveMediaModel(modelName, media.KindImage)
 	if err != nil || modelInfo.Provider == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("cannot resolve model: %s", modelName)})
+		writeModelNotFoundError(w, fmt.Sprintf("cannot resolve model: %s", modelName))
 		return
 	}
 	if !s.checkMediaModelAccess(w, r, modelInfo.Provider+"/"+modelInfo.Model) {
@@ -155,7 +155,7 @@ func (s *Server) handleImageGeneration(w http.ResponseWriter, r *http.Request) {
 
 	conns, first := s.resolveMediaPool(modelInfo.Provider, modelInfo.Model)
 	if first == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": fmt.Sprintf("no active credentials for provider: %s", modelInfo.Provider)})
+		s.writeMediaPoolUnavailable(w, conns, modelInfo.Provider)
 		return
 	}
 
@@ -221,7 +221,7 @@ func (s *Server) handleAudioSpeech(w http.ResponseWriter, r *http.Request) {
 	}
 	modelInfo, err := s.resolveMediaModel(modelName, media.KindTTS)
 	if err != nil || modelInfo.Provider == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("cannot resolve model: %s", modelName)})
+		writeModelNotFoundError(w, fmt.Sprintf("cannot resolve model: %s", modelName))
 		return
 	}
 	if !s.checkMediaModelAccess(w, r, modelInfo.Provider+"/"+modelInfo.Model) {
@@ -235,7 +235,7 @@ func (s *Server) handleAudioSpeech(w http.ResponseWriter, r *http.Request) {
 
 	conns, first := s.resolveMediaPool(modelInfo.Provider, modelInfo.Model)
 	if first == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": fmt.Sprintf("no active credentials for provider: %s", modelInfo.Provider)})
+		s.writeMediaPoolUnavailable(w, conns, modelInfo.Provider)
 		return
 	}
 
@@ -295,7 +295,7 @@ func (s *Server) handleAudioTranscriptions(w http.ResponseWriter, r *http.Reques
 	}
 	modelInfo, err := s.resolveMediaModel(modelStr, media.KindSTT)
 	if err != nil || modelInfo.Provider == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("cannot resolve model: %s", modelStr)})
+		writeModelNotFoundError(w, fmt.Sprintf("cannot resolve model: %s", modelStr))
 		return
 	}
 	if !s.checkMediaModelAccess(w, r, modelInfo.Provider+"/"+modelInfo.Model) {
@@ -309,7 +309,7 @@ func (s *Server) handleAudioTranscriptions(w http.ResponseWriter, r *http.Reques
 
 	conns, first := s.resolveMediaPool(modelInfo.Provider, modelInfo.Model)
 	if first == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": fmt.Sprintf("no active credentials for provider: %s", modelInfo.Provider)})
+		s.writeMediaPoolUnavailable(w, conns, modelInfo.Provider)
 		return
 	}
 
@@ -364,7 +364,7 @@ func (s *Server) handleVideoGenerations(w http.ResponseWriter, r *http.Request) 
 	if modelName != "" {
 		modelInfo, err := s.resolveMediaModel(modelName, media.KindVideo)
 		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("cannot resolve model: %s", modelName)})
+			writeModelNotFoundError(w, fmt.Sprintf("cannot resolve model: %s", modelName))
 			return
 		}
 		resolvedModel = modelInfo.Model
@@ -392,7 +392,7 @@ func (s *Server) handleVideoGenerations(w http.ResponseWriter, r *http.Request) 
 
 	conns, first := s.resolveMediaPool(providerID, resolvedModel)
 	if first == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": fmt.Sprintf("no active credentials for provider: %s", providerID)})
+		s.writeMediaPoolUnavailable(w, conns, providerID)
 		return
 	}
 
@@ -450,7 +450,7 @@ func (s *Server) handleVideoStatus(w http.ResponseWriter, r *http.Request) {
 
 	conns, first := s.resolveMediaPool(providerID, "")
 	if first == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": fmt.Sprintf("no active credentials for provider: %s", providerID)})
+		s.writeMediaPoolUnavailable(w, conns, providerID)
 		return
 	}
 	// Prefer the exact account that created the job when it is still active.
@@ -512,7 +512,7 @@ func (s *Server) handleWebFetch(w http.ResponseWriter, r *http.Request) {
 
 	conns, first := s.resolveMediaPool(req.Provider, req.Model)
 	if first == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": fmt.Sprintf("no active credentials for provider: %s", req.Provider)})
+		s.writeMediaPoolUnavailable(w, conns, req.Provider)
 		return
 	}
 
@@ -573,7 +573,7 @@ func (s *Server) handleWebSearch(w http.ResponseWriter, r *http.Request) {
 		}
 		modelInfo, err := s.resolveMediaModel(modelName, media.KindWebSearch)
 		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("cannot resolve model: %s", modelName)})
+			writeModelNotFoundError(w, fmt.Sprintf("cannot resolve model: %s", modelName))
 			return
 		}
 		if modelInfo.Model == "" && !s.checkMediaModelAccess(w, r, "") {

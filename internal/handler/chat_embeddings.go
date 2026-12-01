@@ -50,7 +50,7 @@ func (s *Server) handleEmbeddings(w http.ResponseWriter, r *http.Request) {
 
 	modelInfo, err := s.resolveMediaModel(req.Model, media.KindEmbedding)
 	if err != nil || modelInfo.Provider == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("cannot resolve model: %s", req.Model)})
+		writeModelNotFoundError(w, fmt.Sprintf("cannot resolve model: %s", req.Model))
 		return
 	}
 
@@ -109,21 +109,19 @@ func (s *Server) handleEmbeddings(w http.ResponseWriter, r *http.Request) {
 	}
 	providerInfo, ok := provider.GetProvider(modelInfo.Provider)
 	if !ok {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("unknown provider: %s", modelInfo.Provider)})
+		writeModelNotFoundError(w, fmt.Sprintf("unknown provider: %s", modelInfo.Provider))
 		return
 	}
 
 	conns, err := s.DB.ListConnectionsByProvider(modelInfo.Provider)
 	if err != nil || len(conns) == 0 {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
-			"error": fmt.Sprintf("no active credentials for provider: %s", modelInfo.Provider),
-		})
+		writeModelNotFoundError(w, fmt.Sprintf("no active credentials for provider: %s", modelInfo.Provider))
 		return
 	}
 
 	conn := s.selectAvailableConnection(conns, modelInfo.Model, nil, "")
 	if conn == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "all accounts rate-limited"})
+		writePoolUnavailable503(w, "all accounts rate-limited", conns)
 		return
 	}
 	s.tryRefreshToken(conn)
