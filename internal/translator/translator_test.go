@@ -1803,3 +1803,67 @@ func TestNormalizeClaudeToolSchema_NestedUnionsPreserved(t *testing.T) {
 		t.Fatalf("nested anyOf must survive (Anthropic accepts unions below the root), got %#v", value)
 	}
 }
+
+// Parallel tool results arrive in completion order, which can differ from the
+// call order. The functionResponse parts must be realigned to the preceding
+// model turn's functionCall order so position-pairing endpoints don't cross-bind
+// same-name results (CLIProxyAPI #8578 parity).
+func TestOpenAIToGemini_FunctionResponsesReorderedToCallOrder(t *testing.T) {
+	body := map[string]any{
+		"model": "gemini-2.5-flash",
+		"messages": []any{
+			map[string]any{"role": "user", "content": "weather in two cities"},
+			map[string]any{"role": "assistant", "tool_calls": []any{
+				map[string]any{"id": "cA", "type": "function", "function": map[string]any{"name": "weather", "arguments": `{"city":"A"}`}},
+				map[string]any{"id": "cB", "type": "function", "function": map[string]any{"name": "weather", "arguments": `{"city":"B"}`}},
+			}},
+			// Results returned out of order: B completes before A.
+			map[string]any{"role": "tool", "tool_call_id": "cB", "content": `{"temp":20}`},
+			map[string]any{"role": "tool", "tool_call_id": "cA", "content": `{"temp":10}`},
+		},
+	}
+	res, err := openAIToGemini("gemini-2.5-flash", body, false)
+	if err != nil {
+		t.Fatalf("openAIToGemini failed: %v", err)
+	}
+	contents := res["contents"].([]any)
+	// Find the user turn carrying the functionResponse parts.
+	var frParts []any
+	for _, c := range contents {
+		cm := c.(map[string]any)
+		if cm["role"] != "user" {
+			continue
+		}
+		for _, p := range cm["parts"].([]any) {
+			if _, ok := p.(map[string]any)["functionResponse"]; ok {
+				frParts = append(frParts, p)
+			}
+		}
+	}
+	if len(frParts) != 2 {
+		t.Fatalf("expected 2 functionResponse parts, got %d", len(frParts))
+	}
+	id0 := frParts[0].(map[string]any)["functionResponse"].(map[string]any)["id"]
+	id1 := frParts[1].(map[string]any)["functionResponse"].(map[string]any)["id"]
+	if id0 != "cA" || id1 != "cB" {
+		t.Fatalf("functionResponse order = [%v,%v], want [cA,cB] aligned to call order", id0, id1)
+	}
+}
+
+// Id-less responses fall back to name-FIFO matching against the call order.
+func TestReorderFunctionResponses_NameFIFOWhenIdless(t *testing.T) {
+	callParts := []any{
+		map[string]any{"functionCall": map[string]any{"name": "alpha"}},
+		map[string]any{"functionCall": map[string]any{"name": "beta"}},
+	}
+	responseParts := []any{
+		map[string]any{"functionResponse": map[string]any{"name": "beta", "response": map[string]any{"v": 2}}},
+		map[string]any{"functionResponse": map[string]any{"name": "alpha", "response": map[string]any{"v": 1}}},
+	}
+	out := ReorderFunctionResponsesToCallOrder(callParts, responseParts)
+	first := out[0].(map[string]any)["functionResponse"].(map[string]any)["name"]
+	second := out[1].(map[string]any)["functionResponse"].(map[string]any)["name"]
+	if first != "alpha" || second != "beta" {
+		t.Fatalf("name-FIFO order = [%v,%v], want [alpha,beta]", first, second)
+	}
+}

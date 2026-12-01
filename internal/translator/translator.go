@@ -1205,16 +1205,26 @@ func normalizeGeminiContents(contents []any, targetModel ...string) []any {
 			if last["role"] == role {
 				lastParts, _ := last["parts"].([]any)
 				lastParts = append(lastParts, validParts...)
-				if isGem4 && role == "user" {
-					lastParts = moveFunctionResponsesLastInAny(lastParts)
+				if role == "user" {
+					if prev := precedingModelParts(out); len(prev) > 0 {
+						lastParts = ReorderFunctionResponsesToCallOrder(prev, lastParts)
+					}
+					if isGem4 {
+						lastParts = moveFunctionResponsesLastInAny(lastParts)
+					}
 				}
 				last["parts"] = lastParts
 				continue
 			}
 		}
 
-		if isGem4 && role == "user" {
-			validParts = moveFunctionResponsesLastInAny(validParts)
+		if role == "user" {
+			if prev := precedingModelParts(out); len(prev) > 0 {
+				validParts = ReorderFunctionResponsesToCallOrder(prev, validParts)
+			}
+			if isGem4 {
+				validParts = moveFunctionResponsesLastInAny(validParts)
+			}
 		}
 		out = append(out, map[string]any{
 			"role":  role,
@@ -1259,6 +1269,108 @@ func moveFunctionResponsesLastInAny(parts []any) []any {
 		return parts
 	}
 	return append(nonFR, fr...)
+}
+
+// reorderFunctionResponsesToCallOrder aligns a user turn's functionResponse
+// parts with the order of the functionCall parts in the preceding model turn.
+// Clients return parallel tool results in completion order, which can differ
+// from the call order; endpoints that pair by position (older Gemini / Vertex)
+// would then cross-bind same-name parallel results. Matching is by id first,
+// then by name FIFO for id-less parts; unmatched responses keep their relative
+// order at the end. Non-response parts keep their position.
+func ReorderFunctionResponsesToCallOrder(callParts, responseParts []any) []any {
+	type callRef struct{ id, name string }
+	var calls []callRef
+	for _, p := range callParts {
+		pm, ok := p.(map[string]any)
+		if !ok {
+			continue
+		}
+		fc, ok := pm["functionCall"].(map[string]any)
+		if !ok {
+			continue
+		}
+		id, _ := fc["id"].(string)
+		name, _ := fc["name"].(string)
+		calls = append(calls, callRef{id: id, name: name})
+	}
+	if len(calls) == 0 {
+		return responseParts
+	}
+
+	var frs, others []any
+	for _, p := range responseParts {
+		pm, ok := p.(map[string]any)
+		if ok {
+			if _, hasFR := pm["functionResponse"]; hasFR {
+				frs = append(frs, p)
+				continue
+			}
+		}
+		others = append(others, p)
+	}
+	if len(frs) == 0 {
+		return responseParts
+	}
+
+	used := make([]bool, len(frs))
+	var ordered []any
+	take := func(idx int) {
+		used[idx] = true
+		ordered = append(ordered, frs[idx])
+	}
+	for _, c := range calls {
+		matched := -1
+		if c.id != "" {
+			for i, p := range frs {
+				if used[i] {
+					continue
+				}
+				fr, _ := p.(map[string]any)["functionResponse"].(map[string]any)
+				if id, _ := fr["id"].(string); id == c.id {
+					matched = i
+					break
+				}
+			}
+		}
+		if matched < 0 && c.name != "" {
+			for i, p := range frs {
+				if used[i] {
+					continue
+				}
+				fr, _ := p.(map[string]any)["functionResponse"].(map[string]any)
+				if name, _ := fr["name"].(string); name == c.name {
+					matched = i
+					break
+				}
+			}
+		}
+		if matched >= 0 {
+			take(matched)
+		}
+	}
+	for i, p := range frs {
+		if !used[i] {
+			ordered = append(ordered, p)
+		}
+	}
+	return append(others, ordered...)
+}
+
+// precedingModelParts returns the parts of the nearest preceding model turn,
+// used to align a user turn's functionResponse order with its functionCall order.
+func precedingModelParts(out []any) []any {
+	for i := len(out) - 1; i >= 0; i-- {
+		cm, ok := out[i].(map[string]any)
+		if !ok {
+			continue
+		}
+		if cm["role"] == "model" {
+			parts, _ := cm["parts"].([]any)
+			return parts
+		}
+	}
+	return nil
 }
 
 // --- Claude → OpenAI response ---

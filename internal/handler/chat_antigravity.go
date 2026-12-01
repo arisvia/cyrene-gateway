@@ -844,14 +844,24 @@ func normalizeAntigravityContents(contents []map[string]any, isGemini4 bool) []m
 		if len(merged) > 0 && merged[len(merged)-1]["role"] == role {
 			lastParts, _ := merged[len(merged)-1]["parts"].([]map[string]any)
 			lastParts = append(lastParts, parts...)
-			if isGemini4 && role == "user" {
-				lastParts = moveFunctionResponsesLast(lastParts)
+			if role == "user" {
+				if prev := precedingAntigravityModelParts(merged); len(prev) > 0 {
+					lastParts = reorderAntigravityFRToCallOrder(prev, lastParts)
+				}
+				if isGemini4 {
+					lastParts = moveFunctionResponsesLast(lastParts)
+				}
 			}
 			merged[len(merged)-1]["parts"] = lastParts
 			continue
 		}
-		if isGemini4 && role == "user" {
-			parts = moveFunctionResponsesLast(parts)
+		if role == "user" {
+			if prev := precedingAntigravityModelParts(merged); len(prev) > 0 {
+				parts = reorderAntigravityFRToCallOrder(prev, parts)
+			}
+			if isGemini4 {
+				parts = moveFunctionResponsesLast(parts)
+			}
 		}
 		merged = append(merged, map[string]any{
 			"role":  role,
@@ -875,6 +885,38 @@ func moveFunctionResponsesLast(parts []map[string]any) []map[string]any {
 		return parts
 	}
 	return append(nonFR, fr...)
+}
+
+// precedingAntigravityModelParts returns the nearest preceding model turn's parts.
+func precedingAntigravityModelParts(merged []map[string]any) []map[string]any {
+	for i := len(merged) - 1; i >= 0; i-- {
+		if merged[i]["role"] == "model" {
+			parts, _ := merged[i]["parts"].([]map[string]any)
+			return parts
+		}
+	}
+	return nil
+}
+
+// reorderAntigravityFRToCallOrder adapts the shared translator reorder to the
+// typed parts the Antigravity normalizer carries, so parallel tool results are
+// aligned with their call order on this path too (CLIProxyAPI #8578 parity).
+func reorderAntigravityFRToCallOrder(callParts, responseParts []map[string]any) []map[string]any {
+	toAny := func(in []map[string]any) []any {
+		out := make([]any, len(in))
+		for i, p := range in {
+			out[i] = p
+		}
+		return out
+	}
+	reordered := translator.ReorderFunctionResponsesToCallOrder(toAny(callParts), toAny(responseParts))
+	out := make([]map[string]any, 0, len(reordered))
+	for _, p := range reordered {
+		if pm, ok := p.(map[string]any); ok {
+			out = append(out, pm)
+		}
+	}
+	return out
 }
 
 type antigravityCandidatePart struct {
