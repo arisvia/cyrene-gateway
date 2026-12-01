@@ -127,6 +127,9 @@ func NewServer(database *db.DB, cfg *config.Config) *Server {
 			}
 			return 0
 		}),
+		middleware.APIKeyTokenBudget(func(keyID, keySecret string, start time.Time) (int, error) {
+			return database.KeyTokensSince(keyID, keySecret, start)
+		}),
 		middleware.DashboardAuth(database),
 	)
 	return s

@@ -120,6 +120,8 @@ func (d *DB) migrate() error {
 			rpm INTEGER DEFAULT 0,
 			systemPrompt TEXT DEFAULT '',
 			expiresAt TEXT DEFAULT '',
+			dailyTokenBudget INTEGER DEFAULT 0,
+			monthlyTokenBudget INTEGER DEFAULT 0,
 			createdAt TEXT NOT NULL
 		)`,
 		`CREATE TABLE IF NOT EXISTS combos (
@@ -195,6 +197,8 @@ func (d *DB) ensureAPIKeyColumns() error {
 		{"rpm", "INTEGER DEFAULT 0"},
 		{"systemPrompt", "TEXT DEFAULT ''"},
 		{"expiresAt", "TEXT DEFAULT ''"},
+		{"dailyTokenBudget", "INTEGER DEFAULT 0"},
+		{"monthlyTokenBudget", "INTEGER DEFAULT 0"},
 	}
 	existing := make(map[string]bool)
 	rows, err := d.conn.Query(`PRAGMA table_info(apiKeys)`)

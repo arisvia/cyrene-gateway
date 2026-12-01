@@ -553,3 +553,48 @@ func dateKeyFromTimestamp(ts string) string {
 	}
 	return t.UTC().Format("2006-01-02")
 }
+
+// KeyTokensSince sums prompt+completion tokens attributed to a key since start.
+// Rows group on meta.key_id when present (the stable id) and fall back to the
+// stored secret for legacy rows, mirroring GetUsageSummary's key grouping. The
+// timestamp bound is widened 24h for RFC3339 offsets then filtered exactly in
+// Go, the same pattern GetUsageSummary uses.
+func (d *DB) KeyTokensSince(keyID, keySecret string, start time.Time) (int, error) {
+	if keyID == "" && keySecret == "" {
+		return 0, nil
+	}
+	dayStart := start.UTC().Truncate(24 * time.Hour)
+	rows, err := d.conn.Query(
+		`SELECT timestamp, promptTokens, completionTokens, COALESCE(apiKey,''), COALESCE(meta,'')
+		 FROM usageHistory WHERE timestamp >= ?`,
+		dayStart.Add(-24*time.Hour).Format(time.RFC3339),
+	)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	total := 0
+	for rows.Next() {
+		var ts string
+		var prompt, completion int
+		var apiKey, metaRaw string
+		if err := rows.Scan(&ts, &prompt, &completion, &apiKey, &metaRaw); err != nil {
+			return 0, err
+		}
+		parsed, err := time.Parse(time.RFC3339, ts)
+		if err != nil || parsed.Before(start) {
+			continue
+		}
+		groupKey := apiKey
+		if metaRaw != "" {
+			var meta parsedUsageMeta
+			if json.Unmarshal([]byte(metaRaw), &meta) == nil && meta.KeyID != "" {
+				groupKey = meta.KeyID
+			}
+		}
+		if (keyID != "" && groupKey == keyID) || (keySecret != "" && groupKey == keySecret) {
+			total += prompt + completion
+		}
+	}
+	return total, rows.Err()
+}

@@ -66,6 +66,8 @@ const Home: Component = () => {
   const [editName, setEditName] = createSignal('')
   const [editAllowedModels, setEditAllowedModels] = createSignal<string[]>([])
   const [editRpm, setEditRpm] = createSignal(0)
+  const [editDailyBudget, setEditDailyBudget] = createSignal(0)
+  const [editMonthlyBudget, setEditMonthlyBudget] = createSignal(0)
   const [editSystemPrompt, setEditSystemPrompt] = createSignal('')
   const [savingEdit, setSavingEdit] = createSignal(false)
 
@@ -74,6 +76,8 @@ const Home: Component = () => {
     setEditName(k.name || '')
     setEditAllowedModels(k.allowedModels || [])
     setEditRpm(k.rpm || 0)
+    setEditDailyBudget(k.dailyTokenBudget || 0)
+    setEditMonthlyBudget(k.monthlyTokenBudget || 0)
     setEditSystemPrompt(k.systemPrompt || '')
   }
 
@@ -86,6 +90,8 @@ const Home: Component = () => {
         name: editName().trim(),
         allowedModels: editAllowedModels(),
         rpm: editRpm(),
+        dailyTokenBudget: editDailyBudget(),
+        monthlyTokenBudget: editMonthlyBudget(),
         systemPrompt: editSystemPrompt().trim(),
       })
       setEditingKey(null)
@@ -311,6 +317,12 @@ const Home: Component = () => {
                               <Show when={k.rpm && k.rpm > 0}>
                                 <Badge tone="amber" class="text-xs">{k.rpm} RPM</Badge>
                               </Show>
+                              <Show when={k.dailyTokenBudget && k.dailyTokenBudget > 0}>
+                                <Badge tone="purple" class="text-xs">{t('home.dailyBudgetBadge', { count: k.dailyTokenBudget ?? 0 })}</Badge>
+                              </Show>
+                              <Show when={k.monthlyTokenBudget && k.monthlyTokenBudget > 0}>
+                                <Badge tone="purple" class="text-xs">{t('home.monthlyBudgetBadge', { count: k.monthlyTokenBudget ?? 0 })}</Badge>
+                              </Show>
                               <Show when={k.systemPrompt}>
                                 <span title={k.systemPrompt}>
                                   <Badge tone="blue" class="text-xs">{t('home.injectedContext')}</Badge>
@@ -414,6 +426,25 @@ const Home: Component = () => {
               class="w-full sm:w-36 mt-1"
             />
           </FormField>
+
+          <div class="grid sm:grid-cols-2 gap-4">
+            <FormField label={t('home.dailyBudget')} hint={t('home.dailyBudgetHint')}>
+              <Input
+                type="number"
+                value={String(editDailyBudget())}
+                onInput={v => setEditDailyBudget(Math.max(0, Number(v) || 0))}
+                class="w-full mt-1"
+              />
+            </FormField>
+            <FormField label={t('home.monthlyBudget')} hint={t('home.monthlyBudgetHint')}>
+              <Input
+                type="number"
+                value={String(editMonthlyBudget())}
+                onInput={v => setEditMonthlyBudget(Math.max(0, Number(v) || 0))}
+                class="w-full mt-1"
+              />
+            </FormField>
+          </div>
 
           <FormField
             label={t('home.systemContext')}

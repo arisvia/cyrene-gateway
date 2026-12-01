@@ -409,3 +409,44 @@ func TestGetUsageSummaryIndexAndSinglePassMeta(t *testing.T) {
 		t.Fatalf("unexpected client aggregation: byClient=%+v versions=%+v", sum.ByClient, sum.ClientVersions)
 	}
 }
+
+// KeyTokensSince sums prompt+completion tokens for a key within a window,
+// grouping on meta.key_id (stable) with a legacy-secret fallback, and excluding
+// rows before the window and rows belonging to other keys.
+func TestKeyTokensSince(t *testing.T) {
+	d := setupTestDB(t)
+	now := time.Now().UTC()
+	dayStart := now.Truncate(24 * time.Hour)
+	recent := now.Add(-time.Hour).Format(time.RFC3339)
+	stale := dayStart.Add(-48 * time.Hour).Format(time.RFC3339)
+
+	// Two recent rows for kid-a (via meta.key_id), one stale row excluded, and a
+	// recent row for another key that must not bleed in.
+	d.SaveUsageEntry(&UsageEntry{Timestamp: recent, Provider: "openai", Model: "m", APIKey: "secret-a", PromptTokens: 10, CompletionTokens: 5, Meta: `{"key_id":"kid-a"}`})
+	d.SaveUsageEntry(&UsageEntry{Timestamp: recent, Provider: "openai", Model: "m", APIKey: "secret-a", PromptTokens: 20, CompletionTokens: 10, Meta: `{"key_id":"kid-a"}`})
+	d.SaveUsageEntry(&UsageEntry{Timestamp: stale, Provider: "openai", Model: "m", APIKey: "secret-a", PromptTokens: 999, CompletionTokens: 999, Meta: `{"key_id":"kid-a"}`})
+	d.SaveUsageEntry(&UsageEntry{Timestamp: recent, Provider: "openai", Model: "m", APIKey: "secret-b", PromptTokens: 500, CompletionTokens: 500, Meta: `{"key_id":"kid-b"}`})
+	// A legacy row with no meta groups on the secret itself.
+	d.SaveUsageEntry(&UsageEntry{Timestamp: recent, Provider: "openai", Model: "m", APIKey: "legacy-secret", PromptTokens: 7, CompletionTokens: 3})
+
+	got, err := d.KeyTokensSince("kid-a", "secret-a", dayStart)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != 45 {
+		t.Errorf("kid-a tokens = %d, want 45 (10+5+20+10, stale + other-key excluded)", got)
+	}
+
+	legacy, err := d.KeyTokensSince("", "legacy-secret", dayStart)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if legacy != 10 {
+		t.Errorf("legacy secret tokens = %d, want 10", legacy)
+	}
+
+	// An empty key reference yields zero without a query.
+	if zero, err := d.KeyTokensSince("", "", dayStart); err != nil || zero != 0 {
+		t.Errorf("empty key ref = %d (err=%v), want 0", zero, err)
+	}
+}

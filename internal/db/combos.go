@@ -103,7 +103,7 @@ func (d *DB) DeleteCombo(id string) error {
 // API Keys repository
 
 func (d *DB) ListAPIKeys() ([]model.APIKey, error) {
-	rows, err := d.conn.Query(`SELECT id, key, name, machineId, isActive, allowedModels, rpm, systemPrompt, expiresAt, createdAt FROM apiKeys ORDER BY createdAt DESC`)
+	rows, err := d.conn.Query(`SELECT id, key, name, machineId, isActive, allowedModels, rpm, systemPrompt, expiresAt, dailyTokenBudget, monthlyTokenBudget, createdAt FROM apiKeys ORDER BY createdAt DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -113,10 +113,10 @@ func (d *DB) ListAPIKeys() ([]model.APIKey, error) {
 	for rows.Next() {
 		var k model.APIKey
 		var name, machineID, allowedModels, systemPrompt, expiresAt sql.NullString
-		var isActive, rpm int
+		var isActive, rpm, dailyBudget, monthlyBudget int
 		var createdAt string
 
-		if err := rows.Scan(&k.ID, &k.Key, &name, &machineID, &isActive, &allowedModels, &rpm, &systemPrompt, &expiresAt, &createdAt); err != nil {
+		if err := rows.Scan(&k.ID, &k.Key, &name, &machineID, &isActive, &allowedModels, &rpm, &systemPrompt, &expiresAt, &dailyBudget, &monthlyBudget, &createdAt); err != nil {
 			return nil, err
 		}
 
@@ -124,6 +124,8 @@ func (d *DB) ListAPIKeys() ([]model.APIKey, error) {
 		k.MachineID = machineID.String
 		k.IsActive = isActive == 1
 		k.RPM = rpm
+		k.DailyTokenBudget = dailyBudget
+		k.MonthlyTokenBudget = monthlyBudget
 		k.SystemPrompt = systemPrompt.String
 		k.ExpiresAt = expiresAt.String
 		if allowedModels.String != "" {
@@ -138,13 +140,13 @@ func (d *DB) ListAPIKeys() ([]model.APIKey, error) {
 func (d *DB) GetAPIKey(id string) (*model.APIKey, error) {
 	var k model.APIKey
 	var name, machineID, allowedModels, systemPrompt, expiresAt sql.NullString
-	var isActive, rpm int
+	var isActive, rpm, dailyBudget, monthlyBudget int
 	var createdAt string
 
 	err := d.conn.QueryRow(
-		`SELECT id, key, name, machineId, isActive, allowedModels, rpm, systemPrompt, expiresAt, createdAt FROM apiKeys WHERE id = ?`,
+		`SELECT id, key, name, machineId, isActive, allowedModels, rpm, systemPrompt, expiresAt, dailyTokenBudget, monthlyTokenBudget, createdAt FROM apiKeys WHERE id = ?`,
 		id,
-	).Scan(&k.ID, &k.Key, &name, &machineID, &isActive, &allowedModels, &rpm, &systemPrompt, &expiresAt, &createdAt)
+	).Scan(&k.ID, &k.Key, &name, &machineID, &isActive, &allowedModels, &rpm, &systemPrompt, &expiresAt, &dailyBudget, &monthlyBudget, &createdAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -156,6 +158,8 @@ func (d *DB) GetAPIKey(id string) (*model.APIKey, error) {
 	k.MachineID = machineID.String
 	k.IsActive = isActive == 1
 	k.RPM = rpm
+	k.DailyTokenBudget = dailyBudget
+	k.MonthlyTokenBudget = monthlyBudget
 	k.SystemPrompt = systemPrompt.String
 	k.ExpiresAt = expiresAt.String
 	if allowedModels.String != "" {
@@ -168,13 +172,13 @@ func (d *DB) GetAPIKey(id string) (*model.APIKey, error) {
 func (d *DB) GetAPIKeyByKey(key string) (*model.APIKey, error) {
 	var k model.APIKey
 	var name, machineID, allowedModels, systemPrompt, expiresAt sql.NullString
-	var isActive, rpm int
+	var isActive, rpm, dailyBudget, monthlyBudget int
 	var createdAt string
 
 	err := d.conn.QueryRow(
-		`SELECT id, key, name, machineId, isActive, allowedModels, rpm, systemPrompt, expiresAt, createdAt FROM apiKeys WHERE key = ?`,
+		`SELECT id, key, name, machineId, isActive, allowedModels, rpm, systemPrompt, expiresAt, dailyTokenBudget, monthlyTokenBudget, createdAt FROM apiKeys WHERE key = ?`,
 		key,
-	).Scan(&k.ID, &k.Key, &name, &machineID, &isActive, &allowedModels, &rpm, &systemPrompt, &expiresAt, &createdAt)
+	).Scan(&k.ID, &k.Key, &name, &machineID, &isActive, &allowedModels, &rpm, &systemPrompt, &expiresAt, &dailyBudget, &monthlyBudget, &createdAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -186,6 +190,8 @@ func (d *DB) GetAPIKeyByKey(key string) (*model.APIKey, error) {
 	k.MachineID = machineID.String
 	k.IsActive = isActive == 1
 	k.RPM = rpm
+	k.DailyTokenBudget = dailyBudget
+	k.MonthlyTokenBudget = monthlyBudget
 	k.SystemPrompt = systemPrompt.String
 	k.ExpiresAt = expiresAt.String
 	if allowedModels.String != "" {
@@ -214,8 +220,8 @@ func (d *DB) CreateAPIKey(k *model.APIKey) error {
 		allowedModelsJSON = string(b)
 	}
 	_, err := d.conn.Exec(
-		`INSERT INTO apiKeys (id, key, name, machineId, isActive, allowedModels, rpm, systemPrompt, expiresAt, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		k.ID, k.Key, k.Name, k.MachineID, boolToInt(k.IsActive), allowedModelsJSON, k.RPM, k.SystemPrompt, k.ExpiresAt, now,
+		`INSERT INTO apiKeys (id, key, name, machineId, isActive, allowedModels, rpm, systemPrompt, expiresAt, dailyTokenBudget, monthlyTokenBudget, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		k.ID, k.Key, k.Name, k.MachineID, boolToInt(k.IsActive), allowedModelsJSON, k.RPM, k.SystemPrompt, k.ExpiresAt, k.DailyTokenBudget, k.MonthlyTokenBudget, now,
 	)
 	return err
 }
@@ -227,8 +233,8 @@ func (d *DB) UpdateAPIKey(k *model.APIKey) error {
 		allowedModelsJSON = string(b)
 	}
 	_, err := d.conn.Exec(
-		`UPDATE apiKeys SET name = ?, isActive = ?, allowedModels = ?, rpm = ?, systemPrompt = ?, expiresAt = ? WHERE id = ?`,
-		k.Name, boolToInt(k.IsActive), allowedModelsJSON, k.RPM, k.SystemPrompt, k.ExpiresAt, k.ID,
+		`UPDATE apiKeys SET name = ?, isActive = ?, allowedModels = ?, rpm = ?, systemPrompt = ?, expiresAt = ?, dailyTokenBudget = ?, monthlyTokenBudget = ? WHERE id = ?`,
+		k.Name, boolToInt(k.IsActive), allowedModelsJSON, k.RPM, k.SystemPrompt, k.ExpiresAt, k.DailyTokenBudget, k.MonthlyTokenBudget, k.ID,
 	)
 	return err
 }

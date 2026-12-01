@@ -104,7 +104,13 @@ type APIKey struct {
 	AllowedModels []string  `json:"allowedModels,omitempty"`
 	CreatedAt     time.Time `json:"createdAt"`
 	RPM           int       `json:"rpm,omitempty"`
-	IsActive      bool      `json:"isActive"`
+	// DailyTokenBudget / MonthlyTokenBudget cap the prompt+completion tokens a
+	// key may consume per UTC day / calendar month. 0 = unlimited. Enforced
+	// before dispatch from the aggregated usage history (best-effort: concurrent
+	// requests may overshoot slightly, the same trade-off the RPM window makes).
+	DailyTokenBudget   int  `json:"dailyTokenBudget,omitempty"`
+	MonthlyTokenBudget int  `json:"monthlyTokenBudget,omitempty"`
+	IsActive           bool `json:"isActive"`
 }
 
 // IsModelAllowed matches a client's model string against the key's allowlist. The

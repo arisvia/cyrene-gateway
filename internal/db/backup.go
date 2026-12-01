@@ -518,8 +518,8 @@ func (d *DB) ImportData(payload *ExportPayload, mode string) error {
 
 	// 6. Restore API Keys
 	stmtKey, err := tx.Prepare(`
-		INSERT INTO apiKeys (id, key, name, machineId, isActive, allowedModels, rpm, systemPrompt, expiresAt, createdAt)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO apiKeys (id, key, name, machineId, isActive, allowedModels, rpm, systemPrompt, expiresAt, dailyTokenBudget, monthlyTokenBudget, createdAt)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			key = excluded.key,
 			name = excluded.name,
@@ -528,7 +528,9 @@ func (d *DB) ImportData(payload *ExportPayload, mode string) error {
 			allowedModels = excluded.allowedModels,
 			rpm = excluded.rpm,
 			systemPrompt = excluded.systemPrompt,
-			expiresAt = excluded.expiresAt
+			expiresAt = excluded.expiresAt,
+			dailyTokenBudget = excluded.dailyTokenBudget,
+			monthlyTokenBudget = excluded.monthlyTokenBudget
 	`)
 	if err != nil {
 		return fmt.Errorf("prepare apiKey upsert: %w", err)
@@ -562,7 +564,7 @@ func (d *DB) ImportData(payload *ExportPayload, mode string) error {
 		if k.CreatedAt.IsZero() {
 			created = time.Now().UTC().Format(time.RFC3339)
 		}
-		if _, err := stmtKey.Exec(k.ID, k.Key, k.Name, k.MachineID, activeInt, allowedModelsJSON, k.RPM, k.SystemPrompt, k.ExpiresAt, created); err != nil {
+		if _, err := stmtKey.Exec(k.ID, k.Key, k.Name, k.MachineID, activeInt, allowedModelsJSON, k.RPM, k.SystemPrompt, k.ExpiresAt, k.DailyTokenBudget, k.MonthlyTokenBudget, created); err != nil {
 			return fmt.Errorf("upsert apiKey %s: %w", k.ID, err)
 		}
 	}

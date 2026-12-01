@@ -19,11 +19,13 @@ func (s *Server) handleListKeys(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleCreateKey(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Name          string   `json:"name"`
-		AllowedModels []string `json:"allowedModels,omitempty"`
-		RPM           int      `json:"rpm,omitempty"`
-		SystemPrompt  string   `json:"systemPrompt,omitempty"`
-		ExpiresAt     string   `json:"expiresAt,omitempty"`
+		Name               string   `json:"name"`
+		AllowedModels      []string `json:"allowedModels,omitempty"`
+		RPM                int      `json:"rpm,omitempty"`
+		SystemPrompt       string   `json:"systemPrompt,omitempty"`
+		ExpiresAt          string   `json:"expiresAt,omitempty"`
+		DailyTokenBudget   int      `json:"dailyTokenBudget,omitempty"`
+		MonthlyTokenBudget int      `json:"monthlyTokenBudget,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON"})
@@ -31,14 +33,16 @@ func (s *Server) handleCreateKey(w http.ResponseWriter, r *http.Request) {
 	}
 
 	key := &model.APIKey{
-		ID:            generateID(),
-		Key:           auth.GenerateAPIKey(),
-		Name:          req.Name,
-		IsActive:      true,
-		AllowedModels: req.AllowedModels,
-		RPM:           req.RPM,
-		SystemPrompt:  req.SystemPrompt,
-		ExpiresAt:     req.ExpiresAt,
+		ID:                 generateID(),
+		Key:                auth.GenerateAPIKey(),
+		Name:               req.Name,
+		IsActive:           true,
+		AllowedModels:      req.AllowedModels,
+		RPM:                req.RPM,
+		SystemPrompt:       req.SystemPrompt,
+		ExpiresAt:          req.ExpiresAt,
+		DailyTokenBudget:   req.DailyTokenBudget,
+		MonthlyTokenBudget: req.MonthlyTokenBudget,
 	}
 
 	if err := s.DB.CreateAPIKey(key); err != nil {
@@ -57,12 +61,14 @@ func (s *Server) handleUpdateKey(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		Name          *string   `json:"name"`
-		IsActive      *bool     `json:"isActive"`
-		AllowedModels *[]string `json:"allowedModels"`
-		RPM           *int      `json:"rpm"`
-		SystemPrompt  *string   `json:"systemPrompt"`
-		ExpiresAt     *string   `json:"expiresAt"`
+		Name               *string   `json:"name"`
+		IsActive           *bool     `json:"isActive"`
+		AllowedModels      *[]string `json:"allowedModels"`
+		RPM                *int      `json:"rpm"`
+		SystemPrompt       *string   `json:"systemPrompt"`
+		ExpiresAt          *string   `json:"expiresAt"`
+		DailyTokenBudget   *int      `json:"dailyTokenBudget"`
+		MonthlyTokenBudget *int      `json:"monthlyTokenBudget"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON"})
@@ -86,6 +92,12 @@ func (s *Server) handleUpdateKey(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.ExpiresAt != nil {
 		existing.ExpiresAt = *req.ExpiresAt
+	}
+	if req.DailyTokenBudget != nil {
+		existing.DailyTokenBudget = *req.DailyTokenBudget
+	}
+	if req.MonthlyTokenBudget != nil {
+		existing.MonthlyTokenBudget = *req.MonthlyTokenBudget
 	}
 
 	if err := s.DB.UpdateAPIKey(existing); err != nil {

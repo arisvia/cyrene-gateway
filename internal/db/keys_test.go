@@ -19,15 +19,17 @@ func TestAPIKey_CRUD(t *testing.T) {
 	defer database.Close()
 
 	key := &model.APIKey{
-		ID:            "key-1",
-		Key:           "cg-testkey123.sig",
-		Name:          "Test Key",
-		MachineID:     "mac-1",
-		IsActive:      true,
-		AllowedModels: []string{"deepseek/*", "openai/gpt-4o"},
-		RPM:           60,
-		SystemPrompt:  "You are a helpful assistant.",
-		ExpiresAt:     time.Now().Add(24 * time.Hour).UTC().Format(time.RFC3339),
+		ID:                 "key-1",
+		Key:                "cg-testkey123.sig",
+		Name:               "Test Key",
+		MachineID:          "mac-1",
+		IsActive:           true,
+		AllowedModels:      []string{"deepseek/*", "openai/gpt-4o"},
+		RPM:                60,
+		DailyTokenBudget:   100000,
+		MonthlyTokenBudget: 2000000,
+		SystemPrompt:       "You are a helpful assistant.",
+		ExpiresAt:          time.Now().Add(24 * time.Hour).UTC().Format(time.RFC3339),
 	}
 
 	// 1. Create
@@ -46,7 +48,7 @@ func TestAPIKey_CRUD(t *testing.T) {
 	if err != nil || gotByKey == nil {
 		t.Fatalf("GetAPIKeyByKey failed: %v", err)
 	}
-	if gotByKey.ID != key.ID || gotByKey.Name != key.Name || gotByKey.RPM != 60 || gotByKey.SystemPrompt != key.SystemPrompt {
+	if gotByKey.ID != key.ID || gotByKey.Name != key.Name || gotByKey.RPM != 60 || gotByKey.SystemPrompt != key.SystemPrompt || gotByKey.DailyTokenBudget != 100000 || gotByKey.MonthlyTokenBudget != 2000000 {
 		t.Fatalf("GetAPIKeyByKey mismatch: %+v", gotByKey)
 	}
 	if !reflect.DeepEqual(gotByKey.AllowedModels, key.AllowedModels) {
@@ -65,6 +67,8 @@ func TestAPIKey_CRUD(t *testing.T) {
 	// 5. Update
 	key.Name = "Updated Key"
 	key.RPM = 120
+	key.DailyTokenBudget = 0
+	key.MonthlyTokenBudget = 5000000
 	key.AllowedModels = []string{"*"}
 	if err := database.UpdateAPIKey(key); err != nil {
 		t.Fatalf("UpdateAPIKey failed: %v", err)
@@ -74,7 +78,7 @@ func TestAPIKey_CRUD(t *testing.T) {
 	if err != nil || gotUpdated == nil {
 		t.Fatalf("GetAPIKey after update failed: %v", err)
 	}
-	if gotUpdated.Name != "Updated Key" || gotUpdated.RPM != 120 || len(gotUpdated.AllowedModels) != 1 || gotUpdated.AllowedModels[0] != "*" {
+	if gotUpdated.Name != "Updated Key" || gotUpdated.RPM != 120 || len(gotUpdated.AllowedModels) != 1 || gotUpdated.AllowedModels[0] != "*" || gotUpdated.DailyTokenBudget != 0 || gotUpdated.MonthlyTokenBudget != 5000000 {
 		t.Fatalf("UpdateAPIKey fields not persisted: %+v", gotUpdated)
 	}
 

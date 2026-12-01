@@ -57,6 +57,8 @@ export interface ApiKey {
   isActive: boolean
   allowedModels?: string[]
   rpm?: number
+  dailyTokenBudget?: number
+  monthlyTokenBudget?: number
   systemPrompt?: string
   expiresAt?: string
   createdAt?: string
@@ -66,6 +68,8 @@ export interface ApiKeyInput {
   name: string
   allowedModels?: string[]
   rpm?: number
+  dailyTokenBudget?: number
+  monthlyTokenBudget?: number
   systemPrompt?: string
   expiresAt?: string
 }
