@@ -2,6 +2,7 @@ import { type Component, For, Show, createSignal, onMount, onCleanup, createMemo
 import { api } from '@/lib/api'
 import { Card, Button, Input, Select, PageHeader, StatusDot, Empty } from 'cyrene-ui'
 import { useI18n } from '@/i18n'
+import { useUrlState, useUrlText } from '@/lib/urlState'
 
 interface LogItem {
   time: string
@@ -43,8 +44,9 @@ function processLogItem(item: LogItem): LogItem {
 const LogsPage: Component = () => {
   const { t } = useI18n()
   const [logs, setLogs] = createSignal<LogItem[]>([])
-  const [filterLevel, setFilterLevel] = createSignal('')
-  const [query, setQuery] = createSignal('')
+  const isLevel = (v: string): v is '' | 'INFO' | 'WARN' | 'ERROR' | 'DEBUG' => ['', 'INFO', 'WARN', 'ERROR', 'DEBUG'].includes(v)
+  const [filterLevel, setFilterLevel] = useUrlState('level', '', isLevel)
+  const [query, setQuery] = useUrlText('q')
   const [autoScroll, setAutoScroll] = createSignal(true)
   const [connected, setConnected] = createSignal(false)
   let scrollContainer: HTMLDivElement | undefined
@@ -258,7 +260,7 @@ const LogsPage: Component = () => {
               { value: 'ERROR', label: t('logs.levelError') },
               { value: 'DEBUG', label: t('logs.levelDebug') },
             ]}
-            onChange={setFilterLevel}
+            onChange={v => { if (isLevel(v)) setFilterLevel(v) }}
           />
         </div>
         <div class="text-xs text-faint font-mono">

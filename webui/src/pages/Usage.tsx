@@ -9,6 +9,7 @@ import { RequestDetailModal } from '@/components/dashboard/RequestDetailModal'
 import { formatNumber as fmtNum, formatCost as fmtCost, timeAgo as fmtTime, timeUnitsFor, maskKey } from '@/lib/format'
 import { fetchModelDisplayNameMap, resolveModelDisplayName, canonicalModelId } from '@/lib/models'
 import { clientDisplayName } from '@/lib/clients'
+import { useUrlState } from '@/lib/urlState'
 
 // Cost tracking is off: usageHistory.cost is written as a zero value, so every
 // total is $0 and rendering it would be a number the panel cannot stand behind.
@@ -26,15 +27,16 @@ function eventKey(e: LiveUsageEvent): string {
 
 const Usage: Component = () => {
   const { t } = useI18n()
-  const periods = () => [
+  const isPeriod = (v: string): v is '24h' | '7d' | '30d' => v === '24h' || v === '7d' || v === '30d'
+  const periods = (): Array<{ value: '24h' | '7d' | '30d'; label: string }> => [
     { value: '24h', label: t('usage.periods.p24h') },
     { value: '7d', label: t('usage.periods.p7d') },
     { value: '30d', label: t('usage.periods.p30d') },
   ]
   const store = useGatewayStore()
-  const [subTab, setSubTab] = createSignal<'overview' | 'details'>('overview')
+  const [subTab, setSubTab] = useUrlState('tab', 'overview', (v): v is 'overview' | 'details' => v === 'overview' || v === 'details')
   const [selectedDetail, setSelectedDetail] = createSignal<RequestDetail | null>(null)
-  const [period, setPeriod] = createSignal('7d')
+  const [period, setPeriod] = useUrlState('period', '7d', isPeriod)
   const [hoveredPoint, setHoveredPoint] = createSignal<{ label: string; tokens: number } | null>(null)
   const loading = () => store.usagePeriod() !== period()
   const [live, setLive] = createSignal(false)
@@ -252,7 +254,7 @@ const Usage: Component = () => {
 
   type BreakdownDimension = 'provider' | 'model' | 'key' | 'endpoint' | 'client'
 
-  const [dimension, setDimension] = createSignal<BreakdownDimension>('provider')
+  const [dimension, setDimension] = useUrlState('dim', 'provider', (v): v is BreakdownDimension => ['provider', 'model', 'key', 'endpoint', 'client'].includes(v))
   // Rows are ordered by request volume; the columns carry every other number.
   // A metric picker only ever showed one cell of a dimension x metric grid, so
   // comparing two providers meant flipping it back and forth.
@@ -478,7 +480,7 @@ const Usage: Component = () => {
                 {t('usage.chartAggregateHint', { peak: fmtNum(maxTokens()) })}
               </p>
             </div>
-            <Select class="w-full sm:w-40 min-w-0 shrink-0" size="sm" value={period()} options={periods()} onChange={v => { setPeriod(v); load() }} align="right" />
+            <Select class="w-full sm:w-40 min-w-0 shrink-0" size="sm" value={period()} options={periods()} onChange={v => { if (isPeriod(v)) { setPeriod(v); load() } }} align="right" />
           </div>
 
           <Show when={!loading()} fallback={<Show when={!store.loadErrors.usage}><Skeleton class="h-48 w-full" /></Show>}>

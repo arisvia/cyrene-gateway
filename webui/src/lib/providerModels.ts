@@ -3,6 +3,7 @@ import { modal, useToast } from 'cyrene-ui'
 import { t } from '@/i18n'
 import { useGatewayStore } from '@/stores/gateway'
 import type { ProviderModel } from '@/types/domain'
+import { useUrlText } from '@/lib/urlState'
 
 export interface ProviderModelsPayload {
   registryModels?: ProviderModel[]
@@ -82,7 +83,7 @@ export function useProviderModels(deps: ProviderModelsDeps) {
   const registryEnabledCount = createMemo(() => filterEnabled(sortedRegistryModels()).length)
   const customCount = createMemo(() => sortedCustomModels().length)
 
-  const [modelSearch, setModelSearch] = createSignal('')
+  const [modelSearch, setModelSearch] = useUrlText('q')
   const [newCustomModelId, setNewCustomModelId] = createSignal('')
   const [showCustomModels, setShowCustomModels] = createSignal(false)
   const [syncingModels, setSyncingModels] = createSignal(false)
