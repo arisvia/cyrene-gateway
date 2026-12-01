@@ -100,6 +100,10 @@ export interface ProviderModel {
   source?: string
   canEdit?: boolean
   hasOverride?: boolean
+  /** Trailing-30-day request count, for "most used" sorting. */
+  usage30dRequests?: number
+  /** Trailing-30-day prompt+completion tokens. */
+  usage30dTokens?: number
 }
 
 export interface UsageDimensionItem {

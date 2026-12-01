@@ -5,7 +5,9 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"time"
 
+	"github.com/arisvia/cyrene-gateway/internal/db"
 	"github.com/arisvia/cyrene-gateway/internal/model"
 	"github.com/arisvia/cyrene-gateway/internal/provider"
 )
@@ -60,6 +62,11 @@ type ProviderModelItem struct {
 	IsFree      bool    `json:"isFree,omitempty"`
 	CanEdit     bool    `json:"canEdit"`
 	HasOverride bool    `json:"hasOverride,omitempty"`
+	// Usage30dRequests / Usage30dTokens aggregate the trailing 30 natural days
+	// from the daily usage blobs, so the panel can offer "most used" sorting
+	// without a second round trip (new-api model-square parity).
+	Usage30dRequests int `json:"usage30dRequests,omitempty"`
+	Usage30dTokens   int `json:"usage30dTokens,omitempty"`
 }
 
 // handleGetProviderModels returns registry models + live synced models + custom models for a connection.
@@ -128,6 +135,28 @@ func (s *Server) handleGetProviderModels(w http.ResponseWriter, r *http.Request)
 	cacheIndex := s.loadModelCacheIndex()
 	overrides, _ := s.DB.KVList(model.KVScopeModelMetaOverrides)
 
+	// Trailing-30-day usage per model id, summed from the daily blobs (the same
+	// source the usage dashboard reads). Keys are "model|provider"; only this
+	// provider's rows are kept. A failed read degrades to zero counts — sorting
+	// is a convenience, never a reason to fail the model list.
+	usage30d := make(map[string]db.DayCounter)
+	cutoff := time.Now().UTC().Truncate(24 * time.Hour).AddDate(0, 0, -29).Format("2006-01-02")
+	if days, derr := s.DB.GetUsageDailyRange(cutoff); derr == nil {
+		for _, day := range days {
+			for key, c := range day.ByModel {
+				modelID, prov, ok := strings.Cut(key, "|")
+				if !ok || prov != conn.Provider {
+					continue
+				}
+				acc := usage30d[modelID]
+				acc.Requests += c.Requests
+				acc.PromptTokens += c.PromptTokens
+				acc.CompletionTokens += c.CompletionTokens
+				usage30d[modelID] = acc
+			}
+		}
+	}
+
 	buildModelItem := func(id, name string) ProviderModelItem {
 		fullID := conn.Provider + "/" + id
 		item := ProviderModelItem{
@@ -136,6 +165,10 @@ func (s *Server) handleGetProviderModels(w http.ResponseWriter, r *http.Request)
 			PriceFactor: cachedPriceFactors[id],
 			Enabled:     !isModelDisabled(id),
 			IsFree:      cachedFree[id] || strings.HasSuffix(strings.ToLower(id), "-free") || strings.ToLower(id) == "big-pickle",
+		}
+		if u, ok := usage30d[id]; ok {
+			item.Usage30dRequests = u.Requests
+			item.Usage30dTokens = u.PromptTokens + u.CompletionTokens
 		}
 		// 发布日期只有 models.dev 一个来源，且不受用户覆盖影响，所以在此一次性
 		// 按 id + 显示名匹配，与 /v1/models 的 MergeMetadata 同一口径。

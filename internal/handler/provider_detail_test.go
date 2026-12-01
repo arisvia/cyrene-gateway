@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/arisvia/cyrene-gateway/internal/db"
 	"github.com/arisvia/cyrene-gateway/internal/model"
 	"github.com/arisvia/cyrene-gateway/internal/provider"
 )
@@ -702,5 +703,56 @@ func TestGetProviderModels_CachedPriceFactor(t *testing.T) {
 		if m.ID == "qmodel" && m.PriceFactor != 0.1 {
 			t.Errorf("expected Qwen3.7-Plus PriceFactor 0.1, got %f", m.PriceFactor)
 		}
+	}
+}
+
+// The model list carries trailing-30-day usage so the panel can sort by heat
+// (new-api model-square parity). Only this provider's rows count, and rows
+// older than the window must not leak in.
+func TestGetProviderModels_Usage30dCounters(t *testing.T) {
+	srv, database := setupTestServer(t)
+	conn := &model.ProviderConnection{
+		ID: "usage-conn", Provider: "anthropic", AuthType: "api-key", IsActive: true,
+		Data: model.ConnectionData{APIKey: "sk-test"},
+	}
+	database.CreateConnection(conn)
+	database.KVSet("providerModelCache", "anthropic",
+		`{"provider":"anthropic","models":[{"id":"hot-model"},{"id":"cold-model"}]}`)
+
+	now := time.Now().UTC()
+	recent := now.Add(-24 * time.Hour).Format(time.RFC3339)
+	stale := now.AddDate(0, 0, -45).Format(time.RFC3339)
+	// Two recent hits on hot-model, one stale hit that must be excluded, and a
+	// recent hit on another provider that must not bleed into this list.
+	database.SaveUsageEntry(&db.UsageEntry{Timestamp: recent, Provider: "anthropic", Model: "hot-model", PromptTokens: 10, CompletionTokens: 5})
+	database.SaveUsageEntry(&db.UsageEntry{Timestamp: recent, Provider: "anthropic", Model: "hot-model", PromptTokens: 20, CompletionTokens: 10})
+	database.SaveUsageEntry(&db.UsageEntry{Timestamp: stale, Provider: "anthropic", Model: "hot-model", PromptTokens: 999, CompletionTokens: 999})
+	database.SaveUsageEntry(&db.UsageEntry{Timestamp: recent, Provider: "openai", Model: "hot-model", PromptTokens: 500, CompletionTokens: 500})
+
+	req := newLocalRequest("GET", "/api/providers/usage-conn/models", nil)
+	w := httptest.NewRecorder()
+	srv.Handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	var resp struct {
+		RegistryModels []ProviderModelItem `json:"registryModels"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	byID := make(map[string]ProviderModelItem)
+	for _, m := range resp.RegistryModels {
+		byID[m.ID] = m
+	}
+	hot, ok := byID["hot-model"]
+	if !ok {
+		t.Fatalf("hot-model missing from list: %s", w.Body.String())
+	}
+	if hot.Usage30dRequests != 2 || hot.Usage30dTokens != 45 {
+		t.Errorf("hot-model usage = %d requests / %d tokens, want 2 / 45 (stale + other-provider rows excluded)", hot.Usage30dRequests, hot.Usage30dTokens)
+	}
+	if cold, ok := byID["cold-model"]; ok && (cold.Usage30dRequests != 0 || cold.Usage30dTokens != 0) {
+		t.Errorf("cold-model must carry zero usage, got %+v", cold)
 	}
 }

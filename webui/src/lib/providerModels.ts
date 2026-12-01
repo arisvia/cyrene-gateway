@@ -3,7 +3,7 @@ import { modal, useToast } from 'cyrene-ui'
 import { t } from '@/i18n'
 import { useGatewayStore } from '@/stores/gateway'
 import type { ProviderModel } from '@/types/domain'
-import { useUrlText } from '@/lib/urlState'
+import { useUrlState, useUrlText } from '@/lib/urlState'
 
 export interface ProviderModelsPayload {
   registryModels?: ProviderModel[]
@@ -36,12 +36,21 @@ export const modelKeyOf = (m: ProviderModel) => m.id || m.name || ''
 /** 未显式停用的都算启用，两条清单共用同一判定。 */
 const filterEnabled = (list: ProviderModel[]) => list.filter(m => m.enabled !== false)
 
-/** 启用者优先、再按模型 ID 自然序，注册表与自定义清单共用同一套排序。 */
-function sortModels(list: ProviderModel[]): ProviderModel[] {
+/** 模型清单排序维度：默认启用优先 + ID 自然序；用量维度按近 30 天热度降序。 */
+export type ModelSort = 'default' | 'requests' | 'tokens'
+export const isModelSort = (v: string): v is ModelSort => v === 'default' || v === 'requests' || v === 'tokens'
+
+/** 启用者优先；同组内按所选维度排序（用量降序，其余按 ID 自然序）。 */
+function sortModels(list: ProviderModel[], sort: ModelSort): ProviderModel[] {
+  const metric = (m: ProviderModel) => sort === 'requests' ? (m.usage30dRequests ?? 0) : sort === 'tokens' ? (m.usage30dTokens ?? 0) : 0
   return list.slice().sort((a, b) => {
     const aEnabled = a.enabled !== false
     const bEnabled = b.enabled !== false
     if (aEnabled !== bEnabled) return aEnabled ? -1 : 1
+    if (sort !== 'default') {
+      const diff = metric(b) - metric(a)
+      if (diff !== 0) return diff
+    }
     return modelKeyOf(a).localeCompare(modelKeyOf(b), undefined, { numeric: true, sensitivity: 'base' })
   })
 }
@@ -77,8 +86,9 @@ export function useProviderModels(deps: ProviderModelsDeps) {
   const enabledModelsCount = createMemo(() => filterEnabled(allDisplayModels()).length)
   const disabledModelsCount = () => allDisplayModels().length - enabledModelsCount()
 
-  const sortedRegistryModels = createMemo(() => sortModels(payload().registryModels ?? []))
-  const sortedCustomModels = createMemo(() => sortModels(payload().customModels ?? []))
+  const [modelSort, setModelSort] = useUrlState('sort', 'default', isModelSort)
+  const sortedRegistryModels = createMemo(() => sortModels(payload().registryModels ?? [], modelSort()))
+  const sortedCustomModels = createMemo(() => sortModels(payload().customModels ?? [], modelSort()))
   const registryCount = createMemo(() => sortedRegistryModels().length)
   const registryEnabledCount = createMemo(() => filterEnabled(sortedRegistryModels()).length)
   const customCount = createMemo(() => sortedCustomModels().length)
@@ -395,6 +405,7 @@ export function useProviderModels(deps: ProviderModelsDeps) {
     sortedRegistryModels, sortedCustomModels, filteredRegistryModels,
     registryCount, registryEnabledCount, customCount,
     showCustomModels, setShowCustomModels, modelSearch, setModelSearch,
+    modelSort, setModelSort,
     newCustomModelId, setNewCustomModelId,
     syncingModels, handleSyncModels, batchBusy,
     testingModels, modelTestResults, testingAll, testAllProgress,

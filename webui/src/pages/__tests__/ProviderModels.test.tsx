@@ -25,7 +25,7 @@ vi.mock('cyrene-ui', async importOriginal => {
 
 const tick = () => new Promise(r => setTimeout(r, 30))
 
-interface ModelRow { id: string; name?: string; enabled?: boolean }
+interface ModelRow { id: string; name?: string; enabled?: boolean; usage30dRequests?: number; usage30dTokens?: number }
 
 let registryModels: ModelRow[] = []
 let customModels: ModelRow[] = []
@@ -326,5 +326,48 @@ describe('ProviderDetail 跨账号探测竞态', () => {
     // 旧连接的"检测完成"汇总与失败徽标都不能出现在新连接上
     expect(toastSpy.success).not.toHaveBeenCalled()
     expect(view.baseElement.textContent).not.toContain('boom')
+  })
+})
+
+describe('ProviderDetail 模型用量排序', () => {
+  // 近 30 天热度排序（new-api 模型广场借鉴）：启用者优先不变，同组内按用量降序，
+  // 选择持久化到 URL，刷新/分享可还原。
+  it('按请求数降序排列启用模型，停用模型仍沉底，且选择入 URL', async () => {
+    registryModels = [
+      { id: 'aaa-cold', name: 'Cold', enabled: true, usage30dRequests: 1 },
+      { id: 'zzz-hot', name: 'Hot', enabled: true, usage30dRequests: 99 },
+      { id: 'mid-off', name: 'Off', enabled: false, usage30dRequests: 500 },
+    ]
+    await useGatewayStore().loadCore()
+    const history = createMemoryHistory()
+    history.set({ value: '/providers/selected' })
+    const view = render(() => (
+      <MemoryRouter history={history}>
+        <Route path="/providers/:id" component={ProviderDetail} />
+      </MemoryRouter>
+    ))
+    await tick()
+    fireEvent.click(view.getByRole('tab', { name: new RegExp(t('providerDetail.tabs.models')) }))
+    await tick()
+
+    const order = () => [...view.baseElement.querySelectorAll('.font-mono.truncate')]
+      .map(el => el.textContent || '')
+      .filter(txt => ['aaa-cold', 'zzz-hot', 'mid-off'].includes(txt))
+    // 默认：启用优先 + ID 自然序
+    expect(order()).toEqual(['aaa-cold', 'zzz-hot', 'mid-off'])
+
+    const sortTrigger = Array.from(view.baseElement.querySelectorAll('button')).find(
+      b => b.textContent?.includes(t('providerDetail.sortDefault')),
+    ) as HTMLButtonElement
+    sortTrigger.click()
+    await tick()
+    const requestsOpt = Array.from(document.body.querySelectorAll('[role="option"]')).find(
+      el => el.textContent?.includes(t('providerDetail.sortRequests')),
+    ) as HTMLButtonElement
+    requestsOpt.click()
+    await tick()
+    // 热度降序：zzz-hot(99) 先于 aaa-cold(1)，停用的 mid-off(500) 仍沉底
+    expect(order()).toEqual(['zzz-hot', 'aaa-cold', 'mid-off'])
+    expect(history.get()).toContain('sort=requests')
   })
 })

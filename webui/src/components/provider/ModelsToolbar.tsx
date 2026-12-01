@@ -1,7 +1,7 @@
 import { type Component, Show } from 'solid-js'
 import { useI18n } from '@/i18n'
 import type { ProviderModelsApi } from '@/lib/providerModels'
-import { Button, IconZap, Input } from 'cyrene-ui'
+import { Button, IconZap, Input, Select } from 'cyrene-ui'
 
 const ModelsToolbar: Component<{ models: ProviderModelsApi }> = props => {
   const { t } = useI18n()
@@ -11,6 +11,8 @@ const ModelsToolbar: Component<{ models: ProviderModelsApi }> = props => {
     disabledModelsCount,
     modelSearch,
     setModelSearch,
+    modelSort,
+    setModelSort,
     syncingModels,
     handleSyncModels,
     batchBusy,
@@ -32,6 +34,18 @@ const ModelsToolbar: Component<{ models: ProviderModelsApi }> = props => {
         value={modelSearch()}
         onInput={setModelSearch}
         placeholder={t('providerDetail.modelSearchPlaceholder')}
+      />
+      <Select
+        class="w-36!"
+        size="sm"
+        value={modelSort()}
+        options={[
+          { value: 'default', label: t('providerDetail.sortDefault') },
+          { value: 'requests', label: t('providerDetail.sortRequests') },
+          { value: 'tokens', label: t('providerDetail.sortTokens') },
+        ]}
+        onChange={v => { if (v === 'default' || v === 'requests' || v === 'tokens') setModelSort(v) }}
+        ariaLabel={t('providerDetail.sortLabel')}
       />
       <Button
         size="sm"
