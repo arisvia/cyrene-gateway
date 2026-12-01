@@ -140,7 +140,7 @@ func (s *Server) handleGetProviderModels(w http.ResponseWriter, r *http.Request)
 	// provider's rows are kept. A failed read degrades to zero counts — sorting
 	// is a convenience, never a reason to fail the model list.
 	usage30d := make(map[string]db.DayCounter)
-	cutoff := time.Now().UTC().Truncate(24 * time.Hour).AddDate(0, 0, -29).Format("2006-01-02")
+	cutoff := time.Now().UTC().Truncate(24*time.Hour).AddDate(0, 0, -29).Format("2006-01-02")
 	if days, derr := s.DB.GetUsageDailyRange(cutoff); derr == nil {
 		for _, day := range days {
 			for key, c := range day.ByModel {
