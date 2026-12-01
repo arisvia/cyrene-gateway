@@ -191,6 +191,23 @@ func (s *Server) recordUsage(uc *usageContext, u usage.Usage) {
 	}
 }
 
+// recordReadFailure accounts for a turn whose upstream body could not be read.
+// The upstream request is bound to the client context, so a mid-read failure is
+// usually the client hanging up (499), not an upstream fault (502). Either way
+// the upstream may already have generated and billed tokens, so the row must
+// land — with whatever usage was captured, or the prompt/response estimate.
+func (s *Server) recordReadFailure(r *http.Request, uc *usageContext, u usage.Usage) {
+	if uc == nil {
+		return
+	}
+	if r != nil && r.Context().Err() != nil {
+		uc.Status = 499
+	} else {
+		uc.Status = http.StatusBadGateway
+	}
+	s.recordUsage(uc, u)
+}
+
 // selectAvailableConnection picks the best connection using priority, cooldown,
 // model locks, and quota. A non-empty sessionKey pins consecutive turns of one
 // conversation to the same account to keep upstream prompt KV caches warm.

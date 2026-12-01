@@ -543,9 +543,9 @@ func (s *Server) attemptResponsesPassthrough(
 	case isSSE && !clientStream:
 		s.aggregateNativeResponsesSSE(w, r, resp, modelInfo.Model, uc)
 	case !isSSE && clientStream:
-		s.streamResponsesFromJSON(w, resp, modelInfo.Model, uc)
+		s.streamResponsesFromJSON(w, r, resp, modelInfo.Model, uc)
 	default:
-		s.proxyNativeResponsesNonStreaming(w, resp, modelInfo.Model, uc)
+		s.proxyNativeResponsesNonStreaming(w, r, resp, modelInfo.Model, uc)
 	}
 	return false, 0, nil
 }
@@ -667,10 +667,14 @@ func (s *Server) proxyNativeResponsesSSE(w http.ResponseWriter, r *http.Request,
 
 	if scanErr := scanner.Err(); scanErr != nil {
 		if uc != nil {
-			uc.Status = http.StatusBadGateway
+			if r.Context().Err() != nil {
+				uc.Status = 499
+			} else {
+				uc.Status = http.StatusBadGateway
+				_, _ = fmt.Fprintf(w, "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"server_error\",\"message\":%q}}\n\n", scanErr.Error())
+				flusher.Flush()
+			}
 		}
-		_, _ = fmt.Fprintf(w, "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"server_error\",\"message\":%q}}\n\n", scanErr.Error())
-		flusher.Flush()
 	}
 	if uc != nil {
 		uc.Response = outBuilder.String()
@@ -844,6 +848,7 @@ func (s *Server) aggregateNativeResponsesSSE(w http.ResponseWriter, r *http.Requ
 
 func (s *Server) proxyNativeJSON(
 	w http.ResponseWriter,
+	r *http.Request,
 	resp *http.Response,
 	model string,
 	uc *usageContext,
@@ -852,6 +857,7 @@ func (s *Server) proxyNativeJSON(
 ) {
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
+		s.recordReadFailure(r, uc, usage.Usage{})
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "failed to read upstream response"})
 		return
 	}
@@ -877,6 +883,7 @@ func (s *Server) proxyNativeJSON(
 
 func (s *Server) streamSingleJSONAsSSE(
 	w http.ResponseWriter,
+	r *http.Request,
 	resp *http.Response,
 	model string,
 	uc *usageContext,
@@ -886,6 +893,7 @@ func (s *Server) streamSingleJSONAsSSE(
 ) {
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
+		s.recordReadFailure(r, uc, usage.Usage{})
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "failed to read upstream response"})
 		return
 	}
@@ -907,12 +915,12 @@ func (s *Server) streamSingleJSONAsSSE(
 	}
 }
 
-func (s *Server) proxyNativeResponsesNonStreaming(w http.ResponseWriter, resp *http.Response, model string, uc *usageContext) {
-	s.proxyNativeJSON(w, resp, model, uc, usage.ExtractFromResponses, extractResponsesOutputText)
+func (s *Server) proxyNativeResponsesNonStreaming(w http.ResponseWriter, r *http.Request, resp *http.Response, model string, uc *usageContext) {
+	s.proxyNativeJSON(w, r, resp, model, uc, usage.ExtractFromResponses, extractResponsesOutputText)
 }
 
-func (s *Server) streamResponsesFromJSON(w http.ResponseWriter, resp *http.Response, model string, uc *usageContext) {
-	s.streamSingleJSONAsSSE(w, resp, model, uc, usage.ExtractFromResponses, extractResponsesOutputText, func(b []byte) string {
+func (s *Server) streamResponsesFromJSON(w http.ResponseWriter, r *http.Request, resp *http.Response, model string, uc *usageContext) {
+	s.streamSingleJSONAsSSE(w, r, resp, model, uc, usage.ExtractFromResponses, extractResponsesOutputText, func(b []byte) string {
 		return fmt.Sprintf("event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":%s}\n\n", b)
 	})
 }
@@ -1188,9 +1196,9 @@ func (s *Server) attemptGeminiPassthrough(
 	case isSSE && !clientStream:
 		s.aggregateNativeGeminiSSE(w, r, resp, modelInfo.Model, uc)
 	case !isSSE && clientStream:
-		s.streamGeminiFromJSON(w, resp, modelInfo.Model, uc)
+		s.streamGeminiFromJSON(w, r, resp, modelInfo.Model, uc)
 	default:
-		s.proxyNativeGeminiNonStreaming(w, resp, modelInfo.Model, uc)
+		s.proxyNativeGeminiNonStreaming(w, r, resp, modelInfo.Model, uc)
 	}
 	return false, 0, nil
 }
@@ -1272,10 +1280,14 @@ func (s *Server) proxyNativeGeminiSSE(w http.ResponseWriter, r *http.Request, re
 
 	if scanErr := scanner.Err(); scanErr != nil {
 		if uc != nil {
-			uc.Status = http.StatusBadGateway
+			if r.Context().Err() != nil {
+				uc.Status = 499
+			} else {
+				uc.Status = http.StatusBadGateway
+				_, _ = fmt.Fprintf(w, "data: {\"error\":{\"code\":502,\"status\":\"UNAVAILABLE\",\"message\":%q}}\n\n", scanErr.Error())
+				flusher.Flush()
+			}
 		}
-		_, _ = fmt.Fprintf(w, "data: {\"error\":{\"code\":502,\"status\":\"UNAVAILABLE\",\"message\":%q}}\n\n", scanErr.Error())
-		flusher.Flush()
 	}
 	if uc != nil {
 		uc.Response = outBuilder.String()
@@ -1409,12 +1421,12 @@ func (s *Server) aggregateNativeGeminiSSE(w http.ResponseWriter, r *http.Request
 	_, _ = w.Write(encoded)
 }
 
-func (s *Server) proxyNativeGeminiNonStreaming(w http.ResponseWriter, resp *http.Response, model string, uc *usageContext) {
-	s.proxyNativeJSON(w, resp, model, uc, usage.ExtractFromGemini, extractGeminiCandidateText)
+func (s *Server) proxyNativeGeminiNonStreaming(w http.ResponseWriter, r *http.Request, resp *http.Response, model string, uc *usageContext) {
+	s.proxyNativeJSON(w, r, resp, model, uc, usage.ExtractFromGemini, extractGeminiCandidateText)
 }
 
-func (s *Server) streamGeminiFromJSON(w http.ResponseWriter, resp *http.Response, model string, uc *usageContext) {
-	s.streamSingleJSONAsSSE(w, resp, model, uc, usage.ExtractFromGemini, extractGeminiCandidateText, func(b []byte) string {
+func (s *Server) streamGeminiFromJSON(w http.ResponseWriter, r *http.Request, resp *http.Response, model string, uc *usageContext) {
+	s.streamSingleJSONAsSSE(w, r, resp, model, uc, usage.ExtractFromGemini, extractGeminiCandidateText, func(b []byte) string {
 		return fmt.Sprintf("data: %s\n\n", b)
 	})
 }

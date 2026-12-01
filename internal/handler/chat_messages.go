@@ -429,7 +429,7 @@ func (s *Server) attemptMessagesPassthrough(
 
 		flusher, ok := w.(http.Flusher)
 		if !ok {
-			io.Copy(w, resp.Body)
+			s.copyMessagesStreamNoFlusher(w, r, resp, uc)
 			return
 		}
 		flusher.Flush()
@@ -512,39 +512,44 @@ func (s *Server) attemptMessagesPassthrough(
 		}
 		if scanErr := scanner.Err(); scanErr != nil {
 			slog.Warn("Messages passthrough SSE scan error", "error", scanErr, "model", modelInfo.Model)
-			// Without a terminal frame the client only sees the stream stop and
-			// cannot distinguish truncation from a clean end.
 			if uc != nil {
-				uc.Status = http.StatusBadGateway
+				// A read interrupted by the client hanging up is a cancellation,
+				// not an upstream fault; only a genuine scan error is a 502.
+				if ctx.Err() != nil {
+					uc.Status = 499
+				} else {
+					uc.Status = http.StatusBadGateway
+					// Without a terminal frame the client only sees the stream stop
+					// and cannot distinguish truncation from a clean end.
+					fmt.Fprintf(w, "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":%q}}\n\n", scanErr.Error())
+					flusher.Flush()
+				}
 			}
-			fmt.Fprintf(w, "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":%q}}\n\n", scanErr.Error())
-			flusher.Flush()
 		}
 		uc.Response = outBuilder.String()
 		if totalUsage.TotalTokens > 0 {
 			s.recordUsage(uc, totalUsage)
-		} else if outBuilder.Len() > 0 || totalStreamChars > 0 {
+		} else {
+			// Always account: a pure tool_use stream or a truncation before any
+			// text still consumed prompt tokens. Estimate from what was captured.
 			estimatedPrompt := len(translatedBody) / 4
 			if estimatedPrompt < 1 {
 				estimatedPrompt = 1
 			}
 			complTokens := totalStreamChars / 4
 			if complTokens < 1 {
-				complTokens = len(outBuilder.String()) / 4
+				complTokens = outBuilder.Len() / 4
 			}
-			if complTokens < 1 {
-				complTokens = 1
-			}
-			fallbackUsage := usage.Usage{
+			s.recordUsage(uc, usage.Usage{
 				PromptTokens:     estimatedPrompt,
 				CompletionTokens: complTokens,
 				TotalTokens:      estimatedPrompt + complTokens,
-			}
-			s.recordUsage(uc, fallbackUsage)
+			})
 		}
 	} else {
 		respBody, err := io.ReadAll(resp.Body)
 		if err != nil {
+			s.recordReadFailure(r, uc, usage.Usage{})
 			writeAnthropicError(w, http.StatusBadGateway, "failed to read upstream response")
 			return
 		}
@@ -569,17 +574,11 @@ func (s *Server) attemptMessagesPassthrough(
 		u := usage.ExtractFromClaude(respBody)
 		if u.TotalTokens > 0 {
 			s.recordUsage(uc, u)
-		} else if uc.Response != "" {
-			estimatedPrompt := len(translatedBody) / 4
-			if estimatedPrompt < 1 {
-				estimatedPrompt = 1
-			}
-			fallbackUsage := usage.Usage{
-				PromptTokens:     estimatedPrompt,
-				CompletionTokens: len(uc.Response) / 4,
-				TotalTokens:      estimatedPrompt + len(uc.Response)/4,
-			}
-			s.recordUsage(uc, fallbackUsage)
+		} else {
+			// Always account: a pure tool_use turn or a truncation before any
+			// text still consumed prompt tokens. recordUsage estimates from the
+			// prompt/response when usage is unknown, so the row never vanishes.
+			s.recordUsage(uc, usage.Usage{})
 		}
 		// Copy headers and body (strip hop-by-hop)
 		for key, values := range resp.Header {
@@ -595,4 +594,48 @@ func (s *Server) attemptMessagesPassthrough(
 	}
 
 	return false, 0, nil
+}
+
+// copyMessagesStreamNoFlusher handles the rare ResponseWriter without a Flusher:
+// copy the raw Anthropic SSE, but still parse and account for it. A bare
+// io.Copy+return used to drop the usage row entirely.
+func (s *Server) copyMessagesStreamNoFlusher(w http.ResponseWriter, r *http.Request, resp *http.Response, uc *usageContext) {
+	body, _ := io.ReadAll(resp.Body)
+	var totalUsage usage.Usage
+	var text strings.Builder
+	for _, line := range bytes.Split(body, newlineBytes) {
+		data, _, ok0 := translator.ParseSSEDataLine(line)
+		if !ok0 {
+			continue
+		}
+		if bytes.Contains(data, usageKey) {
+			if u := usage.ExtractFromClaudeSSE(data); u.TotalTokens > 0 {
+				if u.PromptTokens > 0 {
+					totalUsage.PromptTokens = u.PromptTokens
+				}
+				if u.CompletionTokens > 0 {
+					totalUsage.CompletionTokens = u.CompletionTokens
+				}
+				totalUsage.TotalTokens = totalUsage.PromptTokens + totalUsage.CompletionTokens
+			}
+		}
+		if bytes.Contains(data, deltaKey) {
+			var ev struct {
+				Delta struct {
+					Text string `json:"text"`
+				} `json:"delta"`
+			}
+			if err := json.Unmarshal(data, &ev); err == nil && ev.Delta.Text != "" && text.Len() < 16384 {
+				text.WriteString(ev.Delta.Text)
+			}
+		}
+	}
+	if uc != nil {
+		if r.Context().Err() != nil {
+			uc.Status = 499
+		}
+		uc.Response = text.String()
+	}
+	s.recordUsage(uc, totalUsage)
+	_, _ = w.Write(body)
 }

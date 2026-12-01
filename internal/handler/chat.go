@@ -811,14 +811,14 @@ func (s *Server) proxyResponse(w http.ResponseWriter, r *http.Request, resp *htt
 		return
 	}
 	if !clientStream {
-		s.proxyNonStreaming(w, resp, format, model, uc)
+		s.proxyNonStreaming(w, r, resp, format, model, uc)
 		return
 	}
 	if !isSSE {
 		// The client asked for SSE but the upstream ignored stream=true. Parsing a
 		// plain JSON body as SSE would drop the answer and end with a bogus
 		// "stream ended before completion" error, so synthesize one chunk instead.
-		s.streamFromJSONResponse(w, resp, format, model, uc)
+		s.streamFromJSONResponse(w, r, resp, format, model, uc)
 		return
 	}
 	s.proxyStreaming(w, r, resp, format, model, uc)
@@ -841,9 +841,10 @@ func extractUsageByFormat(format translator.Format, body []byte) usage.Usage {
 
 // streamFromJSONResponse converts a non-SSE upstream body into a single-chunk SSE
 // stream so a streaming client still receives the answer.
-func (s *Server) streamFromJSONResponse(w http.ResponseWriter, resp *http.Response, format translator.Format, model string, uc *usageContext) {
+func (s *Server) streamFromJSONResponse(w http.ResponseWriter, r *http.Request, resp *http.Response, format translator.Format, model string, uc *usageContext) {
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
+		s.recordReadFailure(r, uc, usage.Usage{})
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "failed to read upstream response"})
 		return
 	}
@@ -1035,6 +1036,9 @@ func (s *Server) aggregateSSEToNonStreaming(w http.ResponseWriter, r *http.Reque
 				if uc != nil {
 					s.publishRequestEvent(r, RequestEvent{RequestID: uc.RequestID, Type: "cancelled", Provider: uc.Provider, Model: uc.Model, Status: "cancelled", Endpoint: uc.Endpoint})
 					uc.Status = 499
+					if c0 := choices[0]; c0 != nil {
+						uc.Response = c0.content.String()
+					}
 				}
 				s.recordUsage(uc, lastUsage)
 				return
@@ -1135,6 +1139,10 @@ func (s *Server) aggregateSSEToNonStreaming(w http.ResponseWriter, r *http.Reque
 	}
 
 	if len(choices) == 0 {
+		if uc != nil {
+			uc.Status = http.StatusBadGateway
+		}
+		s.recordUsage(uc, lastUsage)
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "upstream stream contained no choices"})
 		return
 	}
@@ -1185,9 +1193,10 @@ func (s *Server) aggregateSSEToNonStreaming(w http.ResponseWriter, r *http.Reque
 }
 
 // proxyNonStreaming reads the full response, translates if needed, and writes it.
-func (s *Server) proxyNonStreaming(w http.ResponseWriter, resp *http.Response, format translator.Format, model string, uc *usageContext) {
+func (s *Server) proxyNonStreaming(w http.ResponseWriter, r *http.Request, resp *http.Response, format translator.Format, model string, uc *usageContext) {
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
+		s.recordReadFailure(r, uc, usage.Usage{})
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "failed to read upstream response"})
 		return
 	}
@@ -1205,6 +1214,7 @@ func (s *Server) proxyNonStreaming(w http.ResponseWriter, resp *http.Response, f
 	if format != translator.FormatOpenAI {
 		translated, err := translator.TranslateResponse(format, body, model)
 		if err != nil {
+			s.recordReadFailure(r, uc, u)
 			writeJSON(w, http.StatusBadGateway, map[string]string{"error": "invalid upstream response: " + err.Error()})
 			return
 		}
@@ -1214,6 +1224,7 @@ func (s *Server) proxyNonStreaming(w http.ResponseWriter, resp *http.Response, f
 		Error json.RawMessage `json:"error"`
 	}
 	if err := json.Unmarshal(body, &protocolError); err == nil && len(protocolError.Error) > 0 && string(protocolError.Error) != "null" {
+		s.recordReadFailure(r, uc, u)
 		writeJSON(w, http.StatusBadGateway, map[string]json.RawMessage{"error": protocolError.Error})
 		return
 	}

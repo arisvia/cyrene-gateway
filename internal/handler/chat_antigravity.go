@@ -369,7 +369,7 @@ func (s *Server) handleAntigravityChat(
 	}
 
 	if isImage || !req.Stream {
-		if s.proxyAntigravityNonStreaming(w, resp, modelInfo.Model, uc, conn, isImage) {
+		if s.proxyAntigravityNonStreaming(w, r, resp, modelInfo.Model, uc, conn, isImage) {
 			return true
 		}
 	} else {
@@ -962,7 +962,11 @@ func hasNonNullField(obj json.RawMessage, key string) bool {
 func (s *Server) proxyAntigravityStreaming(w http.ResponseWriter, r *http.Request, resp *http.Response, model string, uc *usageContext, conn *model.ProviderConnection) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
+		if uc != nil {
+			uc.Status = http.StatusInternalServerError
+		}
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "streaming unsupported"})
+		s.recordUsage(uc, usage.Usage{})
 		return
 	}
 
@@ -1310,9 +1314,10 @@ func antigravityInBandStatus(code int, status string) int {
 	return http.StatusBadGateway
 }
 
-func (s *Server) proxyAntigravityNonStreaming(w http.ResponseWriter, resp *http.Response, model string, uc *usageContext, conn *model.ProviderConnection, isImage bool) (retryable bool) {
+func (s *Server) proxyAntigravityNonStreaming(w http.ResponseWriter, r *http.Request, resp *http.Response, model string, uc *usageContext, conn *model.ProviderConnection, isImage bool) (retryable bool) {
 	respBytes, err := io.ReadAll(resp.Body)
 	if err != nil {
+		s.recordReadFailure(r, uc, usage.Usage{})
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "failed to read antigravity response: " + err.Error()})
 		return false
 	}
