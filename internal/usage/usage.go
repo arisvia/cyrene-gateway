@@ -102,6 +102,9 @@ func ExtractFromClaude(data []byte) Usage {
 			OutputTokens             int `json:"output_tokens"`
 			CacheReadInputTokens     int `json:"cache_read_input_tokens"`
 			CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
+			OutputDetails            struct {
+				ThinkingTokens int `json:"thinking_tokens"`
+			} `json:"output_tokens_details"`
 		} `json:"usage"`
 	}
 	if err := json.Unmarshal(data, &resp); err != nil || resp.Usage == nil {
@@ -113,6 +116,7 @@ func ExtractFromClaude(data []byte) Usage {
 		CompletionTokens: resp.Usage.OutputTokens,
 		TotalTokens:      prompt + resp.Usage.OutputTokens,
 		CachedTokens:     resp.Usage.CacheReadInputTokens,
+		ReasoningTokens:  resp.Usage.OutputDetails.ThinkingTokens,
 		Known:            true,
 	}
 }
@@ -127,6 +131,9 @@ func ExtractFromClaudeSSE(data []byte) Usage {
 				OutputTokens             int `json:"output_tokens"`
 				CacheReadInputTokens     int `json:"cache_read_input_tokens"`
 				CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
+				OutputDetails            struct {
+					ThinkingTokens int `json:"thinking_tokens"`
+				} `json:"output_tokens_details"`
 			} `json:"usage"`
 		} `json:"message"`
 		Usage *struct {
@@ -134,6 +141,9 @@ func ExtractFromClaudeSSE(data []byte) Usage {
 			OutputTokens             int `json:"output_tokens"`
 			CacheReadInputTokens     int `json:"cache_read_input_tokens"`
 			CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
+			OutputDetails            struct {
+				ThinkingTokens int `json:"thinking_tokens"`
+			} `json:"output_tokens_details"`
 		} `json:"usage"`
 	}
 	if err := json.Unmarshal(data, &event); err != nil {
@@ -147,6 +157,7 @@ func ExtractFromClaudeSSE(data []byte) Usage {
 			CompletionTokens: u.OutputTokens,
 			TotalTokens:      prompt + u.OutputTokens,
 			CachedTokens:     u.CacheReadInputTokens,
+			ReasoningTokens:  u.OutputDetails.ThinkingTokens,
 			Known:            true,
 		}
 	}
@@ -158,6 +169,7 @@ func ExtractFromClaudeSSE(data []byte) Usage {
 			CompletionTokens: u.OutputTokens,
 			TotalTokens:      prompt + u.OutputTokens,
 			CachedTokens:     u.CacheReadInputTokens,
+			ReasoningTokens:  u.OutputDetails.ThinkingTokens,
 			Known:            true,
 		}
 	}

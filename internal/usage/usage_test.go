@@ -34,3 +34,24 @@ func TestOpenAIUsageWithoutTotal(t *testing.T) {
 		}
 	}
 }
+
+// Claude reports thinking tokens under usage.output_tokens_details; they must
+// land in ReasoningTokens so the panel's reasoning share covers Claude too
+// (new-api#8431 parity). Thinking is a subset of output, never added on top.
+func TestClaudeUsageThinkingTokens(t *testing.T) {
+	body := []byte(`{"usage":{"input_tokens":10,"output_tokens":50,"cache_read_input_tokens":4,"output_tokens_details":{"thinking_tokens":30}}}`)
+	want := Usage{PromptTokens: 14, CompletionTokens: 50, TotalTokens: 64, CachedTokens: 4, ReasoningTokens: 30, Known: true}
+	if got := ExtractFromClaude(body); got != want {
+		t.Fatalf("non-stream got %+v, want %+v", got, want)
+	}
+	delta := []byte(`{"type":"message_delta","usage":{"output_tokens":50,"output_tokens_details":{"thinking_tokens":30}}}`)
+	wantDelta := Usage{CompletionTokens: 50, TotalTokens: 50, ReasoningTokens: 30, Known: true}
+	if got := ExtractFromClaudeSSE(delta); got != wantDelta {
+		t.Fatalf("message_delta got %+v, want %+v", got, wantDelta)
+	}
+	start := []byte(`{"type":"message_start","message":{"usage":{"input_tokens":10,"output_tokens":1,"output_tokens_details":{"thinking_tokens":2}}}}`)
+	wantStart := Usage{PromptTokens: 10, CompletionTokens: 1, TotalTokens: 11, ReasoningTokens: 2, Known: true}
+	if got := ExtractFromClaudeSSE(start); got != wantStart {
+		t.Fatalf("message_start got %+v, want %+v", got, wantStart)
+	}
+}
