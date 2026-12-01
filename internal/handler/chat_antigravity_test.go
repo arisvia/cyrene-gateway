@@ -215,7 +215,7 @@ func TestAntigravityUpstreamUsageAndMissingAccounting(t *testing.T) {
 					if mode == "stream" {
 						srv.proxyAntigravityStreaming(w, httptest.NewRequest("POST", "/v1/chat/completions", nil), resp, "gemini-test", uc, nil)
 					} else {
-						srv.proxyAntigravityNonStreaming(w, resp, "gemini-test", uc, nil)
+						srv.proxyAntigravityNonStreaming(w, resp, "gemini-test", uc, nil, false)
 					}
 					if w.Code != 200 || !strings.Contains(w.Body.String(), "weather") || !strings.Contains(w.Body.String(), "Thinking about tools") || uc.Response != "Answer with text" {
 						t.Errorf("lost content/tool/thought: HTTP %d %s", w.Code, w.Body.String())
@@ -305,7 +305,7 @@ func TestAntigravityToolAndThoughtOnlyUsage(t *testing.T) {
 					if stream {
 						srv.proxyAntigravityStreaming(w, httptest.NewRequest("POST", "/v1/chat/completions", nil), resp, "model", uc, nil)
 					} else {
-						srv.proxyAntigravityNonStreaming(w, resp, "model", uc, nil)
+						srv.proxyAntigravityNonStreaming(w, resp, "model", uc, nil, false)
 					}
 					entries, err := database.GetUsageHistory(db.UsageFilter{Provider: "antigravity"})
 					if err != nil || len(entries) != 1 {
@@ -660,7 +660,7 @@ func TestAntigravityNonStreamingFormats(t *testing.T) {
 		Model:     "gemini-3.8-flash",
 	}
 	w1 := httptest.NewRecorder()
-	srv.proxyAntigravityNonStreaming(w1, respJSON, "gemini-3.8-flash", uc1, nil)
+	srv.proxyAntigravityNonStreaming(w1, respJSON, "gemini-3.8-flash", uc1, nil, false)
 	if w1.Code != http.StatusOK {
 		t.Fatalf("raw JSON: expected 200, got %d", w1.Code)
 	}
@@ -732,7 +732,7 @@ func TestAntigravityToolCallingSupport(t *testing.T) {
 	}
 	ucNonStream := &usageContext{StartedAt: time.Now(), Provider: "antigravity", Model: "gemini-3.8-flash"}
 	wNonStream := httptest.NewRecorder()
-	srv.proxyAntigravityNonStreaming(wNonStream, respNonStream, "gemini-3.8-flash", ucNonStream, nil)
+	srv.proxyAntigravityNonStreaming(wNonStream, respNonStream, "gemini-3.8-flash", ucNonStream, nil, false)
 	var nonStreamObj map[string]any
 	if err := json.Unmarshal(wNonStream.Body.Bytes(), &nonStreamObj); err != nil {
 		t.Fatalf("unmarshal failed: %v", err)
@@ -1027,7 +1027,7 @@ func TestAntigravityNonStreamingMaxTokensMapping(t *testing.T) {
 	}
 	uc := &usageContext{StartedAt: time.Now(), Provider: "antigravity", Model: "claude-opus-5-5-high"}
 	w := httptest.NewRecorder()
-	srv.proxyAntigravityNonStreaming(w, resp, "claude-opus-5-5-high", uc, nil)
+	srv.proxyAntigravityNonStreaming(w, resp, "claude-opus-5-5-high", uc, nil, false)
 	var obj map[string]any
 	if err := json.Unmarshal(w.Body.Bytes(), &obj); err != nil {
 		t.Fatalf("unmarshal: %v body=%s", err, w.Body.String())
@@ -1142,7 +1142,7 @@ func TestAntigravityNonStreamInBandErrorWithPartialContentFailsOver(t *testing.T
 	}
 	uc := &usageContext{StartedAt: time.Now(), Provider: "antigravity", Model: "claude-opus-5-5-high"}
 	w := httptest.NewRecorder()
-	retryable := srv.proxyAntigravityNonStreaming(w, resp, "claude-opus-5-5-high", uc, conn)
+	retryable := srv.proxyAntigravityNonStreaming(w, resp, "claude-opus-5-5-high", uc, conn, false)
 	if !retryable {
 		t.Fatalf("quota-class in-band error must hand off to the sibling connection, body=%s", w.Body.String())
 	}
@@ -1182,7 +1182,7 @@ func TestAntigravityNonStreamInBandDeterministicErrorIsHonest(t *testing.T) {
 	}
 	uc := &usageContext{StartedAt: time.Now(), Provider: "antigravity", Model: "claude-opus-5-5-high"}
 	w := httptest.NewRecorder()
-	retryable := srv.proxyAntigravityNonStreaming(w, resp, "claude-opus-5-5-high", uc, conn)
+	retryable := srv.proxyAntigravityNonStreaming(w, resp, "claude-opus-5-5-high", uc, conn, false)
 	if retryable {
 		t.Errorf("deterministic 400-class error must not burn the sibling")
 	}
@@ -1199,6 +1199,57 @@ func TestAntigravityNonStreamInBandDeterministicErrorIsHonest(t *testing.T) {
 	}
 	if uc.Status != 400 {
 		t.Errorf("uc.Status = %d, want 400", uc.Status)
+	}
+}
+
+// A 200 with no text, no thought and no tool call is a dropped turn, not a
+// clean empty completion: hand off to the sibling account (zeroOutputGuard).
+func TestAntigravityNonStreamZeroOutputFailsOver(t *testing.T) {
+	srv, _ := setupTestServer(t)
+	conn := &model.ProviderConnection{
+		ID: "ag-empty", Provider: "antigravity", AuthType: "oauth", IsActive: true,
+		Data: model.ConnectionData{AccessToken: "tok"},
+	}
+	sse := "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[]},\"finishReason\":\"STOP\"}]}\n\n"
+	resp := &http.Response{
+		StatusCode: 200,
+		Body:       io.NopCloser(strings.NewReader(sse)),
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+	}
+	uc := &usageContext{StartedAt: time.Now(), Provider: "antigravity", Model: "gemini-3.8-flash"}
+	w := httptest.NewRecorder()
+	if retryable := srv.proxyAntigravityNonStreaming(w, resp, "gemini-3.8-flash", uc, conn, false); !retryable {
+		t.Fatalf("zero-output turn must fail over, body=%s", w.Body.String())
+	}
+	if w.Body.Len() != 0 {
+		t.Errorf("nothing may be written when the turn is retried: %s", w.Body.String())
+	}
+	if conn.Data.TestStatus != "error" {
+		t.Errorf("the empty account must be marked errored, got %q", conn.Data.TestStatus)
+	}
+}
+
+// Image turns ride parts the text extractor does not model; "no text" there
+// must NOT trigger the guard.
+func TestAntigravityNonStreamImageTurnExemptFromZeroGuard(t *testing.T) {
+	srv, _ := setupTestServer(t)
+	conn := &model.ProviderConnection{
+		ID: "ag-img", Provider: "antigravity", AuthType: "oauth", IsActive: true,
+		Data: model.ConnectionData{AccessToken: "tok"},
+	}
+	sse := "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[]},\"finishReason\":\"STOP\"}]}\n\n"
+	resp := &http.Response{
+		StatusCode: 200,
+		Body:       io.NopCloser(strings.NewReader(sse)),
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+	}
+	uc := &usageContext{StartedAt: time.Now(), Provider: "antigravity", Model: "gemini-3-image"}
+	w := httptest.NewRecorder()
+	if retryable := srv.proxyAntigravityNonStreaming(w, resp, "gemini-3-image", uc, conn, true); retryable {
+		t.Fatalf("image turns are exempt from the zero-output guard")
+	}
+	if w.Code != http.StatusOK {
+		t.Errorf("image turn must complete, got %d", w.Code)
 	}
 }
 
@@ -1505,7 +1556,7 @@ func TestAntigravityThoughtSignatureAndCallIDRoundTrip(t *testing.T) {
 					Header:     http.Header{"Content-Type": []string{"application/json"}},
 				}
 				w := httptest.NewRecorder()
-				srv.proxyAntigravityNonStreaming(w, resp, "gemini-3.8-flash", nil, nil)
+				srv.proxyAntigravityNonStreaming(w, resp, "gemini-3.8-flash", nil, nil, false)
 				if !strings.Contains(w.Body.String(), `"id":"`+realCallID+`"`) {
 					t.Fatalf("non-streaming did not preserve upstream call id: %s", w.Body.String())
 				}

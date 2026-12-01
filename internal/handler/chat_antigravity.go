@@ -369,7 +369,7 @@ func (s *Server) handleAntigravityChat(
 	}
 
 	if isImage || !req.Stream {
-		if s.proxyAntigravityNonStreaming(w, resp, modelInfo.Model, uc, conn) {
+		if s.proxyAntigravityNonStreaming(w, resp, modelInfo.Model, uc, conn, isImage) {
 			return true
 		}
 	} else {
@@ -1310,7 +1310,7 @@ func antigravityInBandStatus(code int, status string) int {
 	return http.StatusBadGateway
 }
 
-func (s *Server) proxyAntigravityNonStreaming(w http.ResponseWriter, resp *http.Response, model string, uc *usageContext, conn *model.ProviderConnection) (retryable bool) {
+func (s *Server) proxyAntigravityNonStreaming(w http.ResponseWriter, resp *http.Response, model string, uc *usageContext, conn *model.ProviderConnection, isImage bool) (retryable bool) {
 	respBytes, err := io.ReadAll(resp.Body)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "failed to read antigravity response: " + err.Error()})
@@ -1435,6 +1435,23 @@ func (s *Server) proxyAntigravityNonStreaming(w http.ResponseWriter, resp *http.
 			},
 		})
 		return false
+	}
+
+	// Zero-output guard: Cloud Code sometimes answers 200 with no text, no
+	// tool call and no thought (a stalled queue or a silently dropped turn).
+	// Fabricating a clean "stop" completion out of that hides a broken account.
+	// Image turns are exempt — their payload rides parts this text extractor
+	// does not model, so "no text" is not evidence of failure there.
+	if !isImage && strings.TrimSpace(fullText) == "" && strings.TrimSpace(reasoningText) == "" && len(toolCalls) == 0 {
+		slog.Warn("Antigravity returned HTTP 200 with zero usable content, failing over",
+			slog.String("model", model), slog.String("connection", conn.ID))
+		if conn != nil {
+			provider.ApplyErrorState(conn, http.StatusBadGateway, "antigravity returned HTTP 200 with zero usable content")
+			if s.DB != nil {
+				_ = s.DB.UpdateConnectionHealth(conn.ID, conn.Data)
+			}
+		}
+		return true
 	}
 
 	finishReason := "stop"

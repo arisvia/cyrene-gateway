@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/arisvia/cyrene-gateway/internal/model"
+	"github.com/arisvia/cyrene-gateway/internal/provider"
 )
 
 // An account whose own quota is exhausted must not fail the client's request
@@ -263,5 +264,92 @@ func TestMessagesViaChat_RotatesEvenlyAcrossEqualPriorityAccounts(t *testing.T) 
 	// Both accounts must alternate evenly (6 and 6), not 12 and 0.
 	if hitsA.Load() != 6 || hitsB.Load() != 6 {
 		t.Fatalf("expected 6 hits each on equal priority accounts, got A=%d, B=%d", hitsA.Load(), hitsB.Load())
+	}
+}
+
+// A 200 with an empty assistant message and a non-final finish_reason is a
+// broken turn, not a clean completion: the account must cool down and the pool
+// walk must serve the request from a sibling (CLIProxyAPI zeroOutputGuard parity).
+func TestSingleModel_ZeroOutputFailsOver(t *testing.T) {
+	var emptyHits, liveHits atomic.Int32
+	empty := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		emptyHits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"id":"x","object":"chat.completion","model":"m","choices":[{"index":0,"message":{"role":"assistant","content":""},"finish_reason":"in_progress"}]}`))
+	}))
+	defer empty.Close()
+	live := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		liveHits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"id":"x","object":"chat.completion","model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"real answer"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`))
+	}))
+	defer live.Close()
+
+	srv, database := setupTestServer(t)
+	database.CreateConnection(&model.ProviderConnection{
+		ID: "empty", Provider: "openai", AuthType: "api-key", IsActive: true, Priority: 0,
+		CreatedAt: time.Now(), UpdatedAt: time.Now(),
+		Data: model.ConnectionData{APIKey: "sk-empty", BaseURL: empty.URL + "/chat/completions"},
+	})
+	database.CreateConnection(&model.ProviderConnection{
+		ID: "live", Provider: "openai", AuthType: "api-key", IsActive: true, Priority: 10,
+		CreatedAt: time.Now(), UpdatedAt: time.Now(),
+		Data: model.ConnectionData{APIKey: "sk-live", BaseURL: live.URL + "/chat/completions"},
+	})
+
+	req := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"openai/m","messages":[{"role":"user","content":"hi"}]}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	srv.Handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected failover to serve the request, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "real answer") {
+		t.Fatalf("healthy account must serve the answer, got %s", rec.Body.String())
+	}
+	if emptyHits.Load() == 0 || liveHits.Load() == 0 {
+		t.Errorf("both accounts must be attempted: empty=%d live=%d", emptyHits.Load(), liveHits.Load())
+	}
+	stored, err := database.GetConnection("empty")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !provider.IsAccountUnavailable(stored.Data.RateLimitedUntil) {
+		t.Error("the zero-output account must be parked so later requests skip it")
+	}
+}
+
+// A deliberate empty completion (finish_reason stop, e.g. a tool-only turn the
+// model chose to end) must NOT be treated as failure — only non-final empty
+// turns are. Guards against over-eager failover on legitimate empty answers.
+func TestSingleModel_EmptyButFinalIsNotFailedOver(t *testing.T) {
+	var hits atomic.Int32
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"id":"x","object":"chat.completion","model":"m","choices":[{"index":0,"message":{"role":"assistant","content":""},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":0,"total_tokens":1}}`))
+	}))
+	defer up.Close()
+
+	srv, database := setupTestServer(t)
+	for _, id := range []string{"a", "b"} {
+		database.CreateConnection(&model.ProviderConnection{
+			ID: id, Provider: "openai", AuthType: "api-key", IsActive: true,
+			CreatedAt: time.Now(), UpdatedAt: time.Now(),
+			Data: model.ConnectionData{APIKey: "sk", BaseURL: up.URL + "/chat/completions"},
+		})
+	}
+
+	req := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"openai/m","messages":[{"role":"user","content":"hi"}]}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	srv.Handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("a final empty completion is legitimate, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if hits.Load() != 1 {
+		t.Errorf("a final empty turn must not fan out, got %d hits", hits.Load())
 	}
 }

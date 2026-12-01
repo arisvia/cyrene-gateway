@@ -741,6 +741,38 @@ func (s *Server) attemptSingleModelChat(
 		return false, 0, nil
 	}
 
+	// Zero-output guard (CLIProxyAPI zeroOutputGuard / Portkey NotNull parity):
+	// CLI-backed upstreams occasionally answer 200 with an empty assistant
+	// message and a non-final finish_reason. Delivering that as a clean turn
+	// hides a broken account. Gate on the response's actual Content-Type, not
+	// the request's stream flag: ForceStream providers may still answer plain
+	// JSON, and a real SSE body must never be buffered here (TTFT). Qoder and
+	// Antigravity already returned above with their own guards.
+	// The account gets the transient cooldown so the pool walk moves on; when
+	// every account is empty the client gets an honest 502 instead of a blank.
+	if !strings.Contains(resp.Header.Get("Content-Type"), "text/event-stream") {
+		respBytes, readErr := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if readErr == nil {
+			if isZeroUsableContent(respBytes, resp.Header.Get("Content-Type")) {
+				slog.Warn("Upstream returned HTTP 200 with zero usable content, failing over",
+					slog.String("provider", modelInfo.Provider),
+					slog.String("model", modelInfo.Model),
+					slog.String("connection", conn.ID),
+				)
+				provider.ApplyErrorState(conn, http.StatusBadGateway, "upstream returned HTTP 200 with zero usable content")
+				s.DB.UpdateConnectionHealth(conn.ID, conn.Data)
+				s.publishRequestEvent(r, RequestEvent{Type: "fallback", Provider: modelInfo.Provider, Model: modelInfo.Model, Status: "fallback", Endpoint: endpoint})
+				return true, http.StatusBadGateway, []byte(`{"error":{"message":"upstream returned HTTP 200 with zero usable content","type":"upstream_error"}}`)
+			}
+			resp.Body = io.NopCloser(bytes.NewReader(respBytes))
+		} else {
+			// The body died mid-read: same class as a transport failure, never
+			// a silent empty 200 to the client.
+			return true, http.StatusBadGateway, []byte(`{"error":{"message":"failed to read upstream response","type":"upstream_error"}}`)
+		}
+	}
+
 	// Reset error state on success
 	provider.ResetAccountState(conn)
 	s.DB.UpdateConnectionHealth(conn.ID, conn.Data)
