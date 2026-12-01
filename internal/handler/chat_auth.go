@@ -23,9 +23,20 @@ func (s *Server) tryRefreshToken(conn *model.ProviderConnection) bool {
 		return false
 	}
 	oldToken := conn.Data.AccessToken
-	result, err := provider.DedupRefresh(conn.Provider, oldToken, func() (*provider.RefreshResult, error) {
-		return provider.RefreshCredentials(conn.Provider, conn, s.getHTTPClient(30*time.Second))
-	})
+	refresh := func() (*provider.RefreshResult, error) {
+		return provider.DedupRefresh(conn.Provider, oldToken, func() (*provider.RefreshResult, error) {
+			return provider.RefreshCredentials(conn.Provider, conn, s.getHTTPClient(30*time.Second))
+		})
+	}
+	result, err := refresh()
+	// A pre-send failure (transport blip, zero-byte/5xx answer) is not a verdict
+	// on the credential: retry once before falling back to the stale token, so a
+	// momentary auth-server hiccup does not surface as a 401 that parks the
+	// account (CLIProxyAPI pre-send refresh recovery parity).
+	if err != nil && provider.IsTransientRefreshError(err) {
+		slog.Warn("Token refresh transiently failed, retrying once", slog.String("provider", conn.Provider), "error", err)
+		result, err = refresh()
+	}
 	if err != nil {
 		slog.Warn("Token refresh failed", slog.String("provider", conn.Provider), "error", err)
 		if provider.IsUnrecoverableRefreshError(err) {

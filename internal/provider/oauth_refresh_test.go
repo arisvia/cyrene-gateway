@@ -235,6 +235,9 @@ func TestRefreshCredentials_TransientError(t *testing.T) {
 	if IsUnrecoverableRefreshError(err) {
 		t.Error("500 should NOT be classified as permanent")
 	}
+	if !IsTransientRefreshError(err) {
+		t.Error("500 must be classified transient so the caller retries once")
+	}
 }
 
 func TestClassifyRefreshError(t *testing.T) {
@@ -243,13 +246,16 @@ func TestClassifyRefreshError(t *testing.T) {
 		body      string
 		status    int
 		permanent bool
+		transient bool
 	}{
-		{"invalid_grant", `{"error":"invalid_grant","error_description":"token reused"}`, 400, true},
-		{"refresh_token_expired", `{"error":"refresh_token_expired"}`, 400, true},
-		{"refresh_token_reused", `{"error":"refresh_token_reused"}`, 400, true},
-		{"server_error", `internal error`, 500, false},
-		{"rate_limit", `{"error":"rate_limited"}`, 429, false},
-		{"empty_body", "", 502, false},
+		{"invalid_grant", `{"error":"invalid_grant","error_description":"token reused"}`, 400, true, false},
+		{"refresh_token_expired", `{"error":"refresh_token_expired"}`, 400, true, false},
+		{"refresh_token_reused", `{"error":"refresh_token_reused"}`, 400, true, false},
+		{"server_error", `internal error`, 500, false, true},
+		{"rate_limit", `{"error":"rate_limited"}`, 429, false, true},
+		{"empty_body", "", 502, false, true},
+		{"empty_body_200", "", 200, false, true},
+		{"bad_request_verdict", `{"error":"invalid_request"}`, 400, false, false},
 	}
 
 	for _, tt := range tests {
@@ -257,6 +263,9 @@ func TestClassifyRefreshError(t *testing.T) {
 			re := ClassifyRefreshError(tt.body, tt.status)
 			if re.Permanent != tt.permanent {
 				t.Errorf("ClassifyRefreshError(%q, %d).Permanent = %v, want %v", tt.body, tt.status, re.Permanent, tt.permanent)
+			}
+			if re.Transient != tt.transient {
+				t.Errorf("ClassifyRefreshError(%q, %d).Transient = %v, want %v", tt.body, tt.status, re.Transient, tt.transient)
 			}
 		})
 	}

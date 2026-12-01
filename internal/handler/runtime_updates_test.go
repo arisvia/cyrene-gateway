@@ -738,3 +738,80 @@ func TestRuntimeDirectClientReusesTransport(t *testing.T) {
 		t.Error("per-request clients must retain independent timeouts")
 	}
 }
+
+// A transient refresh failure (5xx/zero-byte) gets one immediate retry before
+// falling back to the stale token; a permanent invalid_grant does not retry and
+// marks the account expired (CLIProxyAPI pre-send recovery parity).
+func TestTryRefreshToken_TransientRetriesOnce(t *testing.T) {
+	srv, database := setupTestServer(t)
+	var hits atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if hits.Add(1) == 1 {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = io.WriteString(w, "auth server hiccup")
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"access_token":"fresh-access","refresh_token":"fresh-refresh","expires_in":3600}`)
+	}))
+	defer upstream.Close()
+	pid := "refresh-retry-" + generateID()
+	provider.Registry[pid] = provider.ProviderInfo{ID: pid, TokenURL: upstream.URL}
+	defer delete(provider.Registry, pid)
+	conn := &model.ProviderConnection{ID: pid, Provider: pid, AuthType: "oauth", IsActive: true,
+		Data: model.ConnectionData{AccessToken: "old-access", RefreshToken: "old-refresh", ExpiresAt: time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)}}
+	if err := database.CreateConnection(conn); err != nil {
+		t.Fatal(err)
+	}
+
+	srv.tryRefreshToken(conn)
+
+	if hits.Load() != 2 {
+		t.Fatalf("transient failure must retry exactly once, got %d hits", hits.Load())
+	}
+	if conn.Data.AccessToken != "fresh-access" {
+		t.Errorf("retry should have refreshed the token, got %q", conn.Data.AccessToken)
+	}
+	stored, err := database.GetConnection(pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Data.AccessToken != "fresh-access" {
+		t.Errorf("refreshed token must be persisted, got %q", stored.Data.AccessToken)
+	}
+	if stored.Data.TestStatus == "expired" {
+		t.Error("a recovered transient failure must not mark the account expired")
+	}
+}
+
+func TestTryRefreshToken_PermanentDoesNotRetry(t *testing.T) {
+	srv, database := setupTestServer(t)
+	var hits atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, `{"error":"invalid_grant","error_description":"refresh token revoked"}`)
+	}))
+	defer upstream.Close()
+	pid := "refresh-perm-" + generateID()
+	provider.Registry[pid] = provider.ProviderInfo{ID: pid, TokenURL: upstream.URL}
+	defer delete(provider.Registry, pid)
+	conn := &model.ProviderConnection{ID: pid, Provider: pid, AuthType: "oauth", IsActive: true,
+		Data: model.ConnectionData{AccessToken: "old-access", RefreshToken: "old-refresh", ExpiresAt: time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)}}
+	if err := database.CreateConnection(conn); err != nil {
+		t.Fatal(err)
+	}
+
+	srv.tryRefreshToken(conn)
+
+	if hits.Load() != 1 {
+		t.Fatalf("permanent failure must not retry, got %d hits", hits.Load())
+	}
+	stored, err := database.GetConnection(pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Data.TestStatus != "expired" {
+		t.Errorf("invalid_grant must mark the account expired, got %q", stored.Data.TestStatus)
+	}
+}

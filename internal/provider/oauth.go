@@ -2,6 +2,7 @@ package provider
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -71,10 +72,15 @@ type RefreshError struct {
 	Description string
 	Status      int
 	Permanent   bool
+	// Transient marks a pre-send failure (transport error, zero-byte or
+	// unparseable response, 5xx/429): the auth server never gave a verdict on
+	// the credential, so the account must not be punished for it and the
+	// refresh stays eligible for an immediate retry.
+	Transient bool
 }
 
 func (e *RefreshError) Error() string {
-	return fmt.Sprintf("oauth refresh failed (status=%d, code=%s, permanent=%v): %s", e.Status, e.Code, e.Permanent, e.Description)
+	return fmt.Sprintf("oauth refresh failed (status=%d, code=%s, permanent=%v, transient=%v): %s", e.Status, e.Code, e.Permanent, e.Transient, e.Description)
 }
 
 // ClassifyRefreshError determines if a refresh failure is permanent (re-auth needed).
@@ -111,6 +117,9 @@ func ClassifyRefreshError(body string, status int) *RefreshError {
 		Code:        code,
 		Description: description,
 		Permanent:   permanent,
+		// A 5xx/429 or an empty body is the auth server failing to answer, not
+		// a verdict on the credential. Keep it retryable.
+		Transient: !permanent && (status == 0 || status == http.StatusTooManyRequests || status >= 500 || strings.TrimSpace(body) == ""),
 	}
 }
 
@@ -120,6 +129,23 @@ func IsUnrecoverableRefreshError(err error) bool {
 		return re.Permanent
 	}
 	return false
+}
+
+// IsTransientRefreshError reports whether a refresh failure is a pre-send /
+// no-verdict failure worth retrying once before giving up. Transport errors
+// wrapped by RefreshCredentials are unwrapped via errors.As.
+func IsTransientRefreshError(err error) bool {
+	var re *RefreshError
+	if errors.As(err, &re) {
+		return re.Transient
+	}
+	return false
+}
+
+// transientRefreshError wraps a transport-level failure (the request never got
+// an HTTP verdict) as a retryable RefreshError.
+func transientRefreshError(format string, args ...any) *RefreshError {
+	return &RefreshError{Description: fmt.Sprintf(format, args...), Transient: true}
 }
 
 // --- Per-Provider Refresh Profiles ---
@@ -307,7 +333,7 @@ func RefreshCredentials(providerID string, conn *model.ProviderConnection, clien
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("refresh request failed: %w", err)
+		return nil, transientRefreshError("refresh request failed: %v", err)
 	}
 	defer resp.Body.Close()
 
@@ -326,7 +352,7 @@ func RefreshCredentials(providerID string, conn *model.ProviderConnection, clien
 
 	var raw map[string]any
 	if err := json.Unmarshal(respBody, &raw); err != nil {
-		return nil, fmt.Errorf("failed to decode refresh response: %w", err)
+		return nil, transientRefreshError("failed to decode refresh response: %v", err)
 	}
 
 	accessToken, _ := raw["access_token"].(string)
@@ -399,9 +425,9 @@ func refreshCodebuddy(providerID string, conn *model.ProviderConnection, client 
 	resp, err := client.Do(req)
 	if err != nil {
 		if providerID == "codebuddy" && (strings.Contains(err.Error(), "EOF") || strings.Contains(err.Error(), "connection reset") || strings.Contains(err.Error(), "refused")) {
-			return nil, fmt.Errorf("codebuddy refresh request failed (%w): codebuddy.ai blocks US/Western proxy nodes via GeoDNS; please use direct connection, Asia-Pacific proxy (HK/SG), or switch to CodeBuddy (CN)", err)
+			return nil, transientRefreshError("codebuddy refresh request failed (%v): codebuddy.ai blocks US/Western proxy nodes via GeoDNS; please use direct connection, Asia-Pacific proxy (HK/SG), or switch to CodeBuddy (CN)", err)
 		}
-		return nil, fmt.Errorf("codebuddy refresh request failed: %w", err)
+		return nil, transientRefreshError("codebuddy refresh request failed: %v", err)
 	}
 	defer resp.Body.Close()
 
@@ -420,7 +446,7 @@ func refreshCodebuddy(providerID string, conn *model.ProviderConnection, client 
 		Code int `json:"code"`
 	}
 	if err := json.Unmarshal(respBody, &data); err != nil {
-		return nil, fmt.Errorf("codebuddy decode failed: %w", err)
+		return nil, transientRefreshError("codebuddy decode failed: %v", err)
 	}
 	if data.Code != 0 || data.Data.AccessToken == "" {
 		return nil, ClassifyRefreshError(string(respBody), resp.StatusCode)
