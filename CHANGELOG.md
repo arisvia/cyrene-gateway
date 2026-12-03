@@ -2,6 +2,19 @@
 
 所有显著变更记录于此。格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本遵循[语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.15.1] - 2026-12-03
+
+### Added
+- **多账号路由偏好设置（缓存亲和 / 均衡消耗）**：系统设置页与 `Settings` API 新增 `accountRoutingStrategy` 选项，支持在「缓存命中优先（会话亲和）」与「配额均衡消耗（轮询分散）」之间实时切换，默认保持会话亲和。
+- **API 密钥日/月配额预算控制**：支持为单个 API Key 配置每日与每月 Token 预算上限。
+- **模型按近 30 天用量排序与前端状态持久化**：模型列表按近 30 天用量排序，用量/日志/模型检索视图状态持久化至 URL，并将前端组件库升级至 `cyrene-ui` v0.3.0。
+
+### Fixed
+- **流前 SSE 首帧报错与全链路账号故障转移**：将 HTTP 200 SSE 首帧额度/权限错误信封（含 Qoder `pricingUrl`/套餐拒服与通用流前错误）及 HTTP 200 零有效输出纳入流前预检，在未提交响应头前自动冷却问题账号并切换同级账号；修复 Combo 队列参数传递、Responses/Gemini/Messages 混用池的请求体隔离与 `X-Cyrene-Session-ID` 透传、以及流未真正输出前提前清除账号错误退避的问题。
+- **Responses `input` 形态会话亲和识别**：补齐 `/v1/responses` 数组与字符串 `input` 的首轮用户输入提取与内容指纹区分，修复无 `session_id` 请求头客户端共享系统提示词时误碰撞到同一亲和锁的问题。
+- **设置鉴权防护与并发缓存一致性**：拒绝 `/api/settings` `PUT`/`PATCH` 的 JSON `null` 载荷并按大小写无关方式剥离/保留 `passwordHash` 与 `hasPassword`；为数据库设置缓存增加代数防 stale 覆盖保护，同时对上游传输层异常中的 URL 查询参数进行脱敏。
+- **OAuth 瞬时刷新重试、跨协议翻译与计费留痕修复**：区分 OAuth 刷新瞬时失败并单次重试，完善 Claude `thinking_tokens` 推理统计、联集工具 Schema 展平、并行 `functionResponse` 顺序对齐及客户端中途断流用量记录，升级 Antigravity 指纹基线并修复渠道总开关状态显示与 404/503 错误语义区分。
+
 ## [1.15.0] - 2026-11-30
 
 ### Added
