@@ -138,7 +138,7 @@ func (s *Server) handleComboChat(w http.ResponseWriter, r *http.Request, req Cha
 				if len(errBody) > 0 {
 					lastError = string(errBody)
 				} else {
-					lastError = fmt.Sprintf("qoder account unavailable: %s", conn.ID)
+					lastError = "qoder account unavailable"
 				}
 				continue
 			}
@@ -258,8 +258,6 @@ func (s *Server) handleComboChat(w http.ResponseWriter, r *http.Request, req Cha
 
 				slog.Info("Combo model succeeded", slog.String("model", modelStr), slog.String("connection", conn.ID))
 				s.Combos.RecordModelLatency(modelStr, time.Since(start).Milliseconds())
-				provider.ResetAccountState(conn)
-				s.DB.UpdateConnectionHealth(conn.ID, conn.Data)
 				s.publishRequestEvent(r, RequestEvent{Type: "upstream_connected", Provider: modelInfo.Provider, Model: modelInfo.Model, Status: "upstream_connected", Endpoint: resolveRequestEndpoint(r, "/v1/chat/completions")})
 				apiKeyID, apiKeyName := extractRequestAPIKeyIdentity(r)
 				uc := &usageContext{
@@ -279,8 +277,18 @@ func (s *Server) handleComboChat(w http.ResponseWriter, r *http.Request, req Cha
 					Prompt:        extractPromptSummary(req.Messages),
 					Turns:         countTurns(req.Messages),
 				}
-				s.proxyResponse(w, r, resp, req.Stream, upstreamStream, targetFormat, modelInfo.Model, uc)
+				retryable, st, errBody := s.proxyResponseWithConn(w, r, resp, req.Stream, upstreamStream, targetFormat, modelInfo.Model, uc, conn)
 				resp.Body.Close()
+				if retryable {
+					if st != 0 {
+						lastStatus = st
+					}
+					if len(errBody) > 0 {
+						lastError = string(errBody)
+					}
+					s.publishRequestEvent(r, RequestEvent{Type: "fallback", Provider: modelInfo.Provider, Model: modelInfo.Model, Status: "fallback", Endpoint: resolveRequestEndpoint(r, "/v1/chat/completions")})
+					continue
+				}
 				return
 			}
 			// Error response - read body for error classification

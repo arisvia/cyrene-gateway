@@ -341,15 +341,6 @@ func (s *Server) handleAntigravityChat(
 		return false
 	}
 
-	// Response headers arrived: the account served us. Clear sticky error state
-	// (testStatus/lastError/backoff) like every other executor does; without it
-	// a single malformed-history 400 pinned these connections as "error" until
-	// an admin re-test, and backoffLevel only ever grew.
-	provider.ResetAccountState(conn)
-	if s.DB != nil {
-		_ = s.DB.UpdateConnectionHealth(conn.ID, conn.Data)
-	}
-
 	apiKeyID, apiKeyName := extractRequestAPIKeyIdentity(r)
 	uc := &usageContext{
 		Client:        detectClientAgent(r),
@@ -1028,6 +1019,14 @@ func (s *Server) proxyAntigravityStreaming(w http.ResponseWriter, r *http.Reques
 		flusher.Flush()
 		headersWritten = true
 	}
+	healthyMarked := false
+	markHealthy := func() {
+		if healthyMarked {
+			return
+		}
+		healthyMarked = true
+		s.markAccountHealthy(conn)
+	}
 
 	stallReader := provider.NewStallTimeoutReader(resp.Body, provider.DefaultStreamStallTimeout)
 	defer stallReader.Close()
@@ -1222,6 +1221,7 @@ func (s *Server) proxyAntigravityStreaming(w http.ResponseWriter, r *http.Reques
 			},
 		}
 
+		markHealthy()
 		chunkBytes, _ := json.Marshal(chunk)
 		if _, writeErr := fmt.Fprintf(w, "data: %s\n\n", string(chunkBytes)); writeErr != nil {
 			s.markAntigravityClientGone(uc, &outBuilder, &reasoningBuilder)
@@ -1275,6 +1275,7 @@ func (s *Server) proxyAntigravityStreaming(w http.ResponseWriter, r *http.Reques
 		return false
 	}
 
+	markHealthy()
 	ensureHeaders()
 
 	if toolCallSeq > 0 && !sawFinish {
@@ -1535,8 +1536,12 @@ func (s *Server) proxyAntigravityNonStreaming(w http.ResponseWriter, r *http.Req
 	// Image turns are exempt — their payload rides parts this text extractor
 	// does not model, so "no text" is not evidence of failure there.
 	if !isImage && strings.TrimSpace(fullText) == "" && strings.TrimSpace(reasoningText) == "" && len(toolCalls) == 0 {
+		connID := ""
+		if conn != nil {
+			connID = conn.ID
+		}
 		slog.Warn("Antigravity returned HTTP 200 with zero usable content, failing over",
-			slog.String("model", model), slog.String("connection", conn.ID))
+			slog.String("model", model), slog.String("connection", connID))
 		if conn != nil {
 			provider.ApplyErrorState(conn, http.StatusBadGateway, "antigravity returned HTTP 200 with zero usable content")
 			if s.DB != nil {
@@ -1545,6 +1550,7 @@ func (s *Server) proxyAntigravityNonStreaming(w http.ResponseWriter, r *http.Req
 		}
 		return true
 	}
+	s.markAccountHealthy(conn)
 
 	finishReason := "stop"
 	if upstreamFinish != "" {

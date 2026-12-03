@@ -200,6 +200,10 @@ func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
 	}
 
 	stream, _ := reqMap["stream"].(bool)
+	sessionKey := resolveSessionKey(r, reqMap)
+	if sessionKey != "" && r.Header.Get("X-Cyrene-Session-ID") == "" {
+		r.Header.Set("X-Cyrene-Session-ID", sessionKey)
+	}
 	if s.tryNativeResponsesPassthrough(w, r, reqMap, rawBody, modelStr, stream) {
 		return
 	}

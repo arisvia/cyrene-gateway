@@ -3,6 +3,7 @@ package handler
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -456,5 +457,179 @@ func TestResponsesDualAuthFallsBackFromExhaustedNativeOAuthToAPIKey(t *testing.T
 
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "via api key fallback") {
 		t.Fatalf("expected exhausted OAuth native account to fall back to API-key Chat path, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestResponsesForceStreamOAuthFallbackKeepsClientStreamFalse(t *testing.T) {
+	provID := "mock-resp-dual"
+	oauthDead := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusTooManyRequests)
+		w.Write([]byte(`{"error":{"code":"insufficient_quota","message":"quota exhausted"}}`))
+	}))
+	defer oauthDead.Close()
+
+	var seenBody map[string]any
+	apiLive := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &seenBody)
+		if s, _ := seenBody["stream"].(bool); s {
+			w.Header().Set("Content-Type", "text/event-stream")
+			io.WriteString(w, "data: {\"id\":\"chatcmpl-resp-key\",\"object\":\"chat.completion.chunk\",\"model\":\"gpt-x\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"key aggregated ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"id":"chatcmpl-resp-key","object":"chat.completion","model":"gpt-x","choices":[{"index":0,"message":{"role":"assistant","content":"key nonstream ok"},"finish_reason":"stop"}]}`))
+	}))
+	defer apiLive.Close()
+
+	provider.Registry[provID] = provider.ProviderInfo{
+		ID:            provID,
+		Name:          "Mock Dual Auth Responses",
+		BaseURL:       oauthDead.URL,
+		OAuthAPIType:  "responses",
+		ApiKeyBaseURL: apiLive.URL + "/chat/completions",
+		ApiKeyAPIType: "openai",
+		APIType:       "responses",
+		AuthType:      "oauth",
+		ForceStream:   true,
+	}
+	defer delete(provider.Registry, provID)
+
+	srv, database := setupTestServer(t)
+	database.CreateConnection(&model.ProviderConnection{
+		ID: "rd-oauth", Provider: provID, AuthType: "oauth", IsActive: true, Priority: 0,
+		Data: model.ConnectionData{AccessToken: "oa-tok", BaseURL: oauthDead.URL},
+	})
+	database.CreateConnection(&model.ProviderConnection{
+		ID: "rd-key", Provider: provID, AuthType: "api-key", IsActive: true, Priority: 5,
+		Data: model.ConnectionData{APIKey: "sk-live", BaseURL: apiLive.URL + "/chat/completions"},
+	})
+
+	// Explicit stream: false must survive ForceStream:true OAuth failure so the Chat
+	// adapter aggregates SSE into non-streaming Responses JSON (not raw SSE!).
+	req := newLocalRequest(http.MethodPost, "/v1/responses", strings.NewReader(fmt.Sprintf(`{"model":"%s/gpt-x","stream":false,"input":"hello"}`, provID)))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	srv.Handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected fallback 200 JSON, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &parsed); err != nil {
+		t.Fatalf("expected valid non-streaming Responses JSON (not raw SSE), got err=%v body=%s", err, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "key aggregated ok") {
+		t.Fatalf("expected aggregated content in Responses JSON, got: %s", rec.Body.String())
+	}
+}
+
+func TestMessagesNativeFailureDelegatesUnmutatedToViaChat(t *testing.T) {
+	provID := "mock-anth-dual"
+	nativeDead := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusTooManyRequests)
+		w.Write([]byte(`{"error":{"type":"insufficient_quota","message":"quota exhausted"}}`))
+	}))
+	defer nativeDead.Close()
+
+	var key1Hits, key2Hits atomic.Int32
+	var gotBody map[string]any
+	openAILive1 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		key1Hits.Add(1)
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &gotBody)
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"id":"chatcmpl-msg-fb","object":"chat.completion","model":"claude-x","choices":[{"index":0,"message":{"role":"assistant","content":"via openai chat"},"finish_reason":"stop"}],"usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5}}`))
+	}))
+	defer openAILive1.Close()
+
+	openAILive2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		key2Hits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"id":"chatcmpl-msg-fb2","object":"chat.completion","model":"claude-x","choices":[{"index":0,"message":{"role":"assistant","content":"via openai chat 2"},"finish_reason":"stop"}],"usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5}}`))
+	}))
+	defer openAILive2.Close()
+
+	provider.Registry[provID] = provider.ProviderInfo{
+		ID:            provID,
+		Name:          "Mock Dual Auth Messages",
+		BaseURL:       nativeDead.URL + "/v1/messages",
+		OAuthAPIType:  "anthropic",
+		ApiKeyBaseURL: openAILive1.URL + "/chat/completions",
+		ApiKeyAPIType: "openai",
+		APIType:       "anthropic",
+		AuthType:      "oauth",
+	}
+	defer delete(provider.Registry, provID)
+
+	srv, database := setupTestServer(t)
+	database.CreateConnection(&model.ProviderConnection{
+		ID: "md-native", Provider: provID, AuthType: "oauth", IsActive: true, Priority: 0,
+		Data: model.ConnectionData{AccessToken: "anth-tok", BaseURL: nativeDead.URL + "/v1/messages"},
+	})
+	database.CreateConnection(&model.ProviderConnection{
+		ID: "md-key-1", Provider: provID, AuthType: "api-key", IsActive: true, Priority: 5,
+		Data: model.ConnectionData{APIKey: "sk-key-1", BaseURL: openAILive1.URL + "/chat/completions"},
+	})
+	database.CreateConnection(&model.ProviderConnection{
+		ID: "md-key-2", Provider: provID, AuthType: "api-key", IsActive: true, Priority: 5,
+		Data: model.ConnectionData{APIKey: "sk-key-2", BaseURL: openAILive2.URL + "/chat/completions"},
+	})
+
+	req1 := newLocalRequest(http.MethodPost, "/v1/messages", strings.NewReader(fmt.Sprintf(`{"model":"%s/claude-x","max_tokens":64,"messages":[{"role":"user","content":"hello mixed"}]}`, provID)))
+	req1.Header.Set("Content-Type", "application/json")
+	rec1 := httptest.NewRecorder()
+	srv.Handler.ServeHTTP(rec1, req1)
+	if rec1.Code != http.StatusOK || !strings.Contains(rec1.Body.String(), "via openai chat") {
+		t.Fatalf("expected non-native fallback 200 on turn 1, got %d: %s", rec1.Code, rec1.Body.String())
+	}
+
+	req2 := newLocalRequest(http.MethodPost, "/v1/messages", strings.NewReader(fmt.Sprintf(`{"model":"%s/claude-x","max_tokens":64,"messages":[{"role":"user","content":"hello mixed"},{"role":"assistant","content":"via openai chat"},{"role":"user","content":"turn two"}]}`, provID)))
+	req2.Header.Set("Content-Type", "application/json")
+	rec2 := httptest.NewRecorder()
+	srv.Handler.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("expected 200 on turn 2, got %d: %s", rec2.Code, rec2.Body.String())
+	}
+
+	// Same conversation must stay pinned onto the chosen API-key sibling via X-Cyrene-Session-ID.
+	if (key1Hits.Load() != 2 || key2Hits.Load() != 0) && (key1Hits.Load() != 0 || key2Hits.Load() != 2) {
+		t.Fatalf("expected 2 turns pinned on one API-key sibling, got key1=%d key2=%d", key1Hits.Load(), key2Hits.Load())
+	}
+	if _, hasModel := gotBody["model"]; !hasModel {
+		t.Fatalf("expected translated OpenAI body to reach API-key upstream, got %v", gotBody)
+	}
+}
+
+func TestProxyNonStreamingInvalidRequestDoesNotCoolAccount(t *testing.T) {
+	badClientReq := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte(`{"error":{"type":"invalid_request_error","message":"unsupported parameter: top_k"}}`))
+	}))
+	defer badClientReq.Close()
+
+	srv, database := setupTestServer(t)
+	database.CreateConnection(&model.ProviderConnection{
+		ID: "healthy-conn", Provider: "openai", AuthType: "api-key", IsActive: true, Priority: 0,
+		Data: model.ConnectionData{APIKey: "sk-ok", BaseURL: badClientReq.URL + "/chat/completions"},
+	})
+
+	req := newLocalRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"openai/gpt-4o","messages":[{"role":"user","content":"hi"}]}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	srv.Handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadGateway || !strings.Contains(rec.Body.String(), "unsupported parameter") {
+		t.Fatalf("expected terminal error JSON, got %d: %s", rec.Code, rec.Body.String())
+	}
+	stored, err := database.GetConnection("healthy-conn")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if provider.IsAccountUnavailable(stored.Data.RateLimitedUntil) || stored.Data.BackoffLevel != 0 {
+		t.Fatalf("invalid_request_error on HTTP 200 must not cool healthy account, got rateLimited=%q backoff=%d", stored.Data.RateLimitedUntil, stored.Data.BackoffLevel)
 	}
 }

@@ -117,7 +117,7 @@ var ErrorRules = []ErrorRule{
 	{Text: "weekly limit", CooldownMs: CooldownQuota},
 	{Text: "5-hour limit", CooldownMs: CooldownQuota},
 	{Text: "plan limit", CooldownMs: CooldownQuota},
-	{Text: "pricingurl", CooldownMs: CooldownQuota},
+	{Text: `"pricingurl":"http`, CooldownMs: CooldownQuota},
 	{Text: "arrears", CooldownMs: CooldownQuota},
 	{Text: "额度不足", CooldownMs: CooldownQuota},
 	{Text: "额度已用完", CooldownMs: CooldownQuota},
@@ -161,42 +161,43 @@ func GetQuotaCooldown(backoffLevel int) time.Duration {
 
 type upstreamErrorEnvelope struct {
 	Type    string          `json:"type"`
-	Status  string          `json:"status"`
+	Status  json.RawMessage `json:"status"`
 	Code    json.RawMessage `json:"code"`
 	Message string          `json:"message"`
-	Error   *struct {
-		Type    string          `json:"type"`
-		Status  string          `json:"status"`
-		Code    json.RawMessage `json:"code"`
-		Message string          `json:"message"`
-	} `json:"error"`
+	Msg     string          `json:"msg"`
+	Error   json.RawMessage `json:"error"`
 }
 
 func collectEnvelopeSignals(env upstreamErrorEnvelope, signals map[string]bool) {
 	add := func(s string) {
-		if s = strings.Trim(strings.TrimSpace(s), `"`); s != "" {
+		s = strings.Trim(strings.TrimSpace(s), `"`)
+		if s != "" && !strings.EqualFold(s, "null") {
 			signals[strings.ToLower(s)] = true
 		}
 	}
 	add(env.Type)
-	add(env.Status)
+	add(string(env.Status))
 	add(string(env.Code))
-	if env.Error != nil {
-		add(env.Error.Type)
-		add(env.Error.Status)
-		add(string(env.Error.Code))
-	}
-	// Some upstreams (e.g. Qoder) embed JSON error objects inside stringified message fields.
-	for _, msg := range []string{env.Message, func() string {
-		if env.Error != nil {
-			return env.Error.Message
+	if trimmedErr := strings.TrimSpace(string(env.Error)); strings.HasPrefix(trimmedErr, "{") {
+		var nestedErr upstreamErrorEnvelope
+		if json.Unmarshal([]byte(trimmedErr), &nestedErr) == nil {
+			collectEnvelopeSignals(nestedErr, signals)
 		}
-		return ""
-	}()} {
-		if trimmed := strings.TrimSpace(msg); strings.HasPrefix(trimmed, "{") {
+	}
+	// Some upstreams (e.g. Qoder) embed JSON objects/arrays inside stringified message fields.
+	for _, msg := range []string{env.Message, env.Msg} {
+		trimmed := strings.TrimSpace(msg)
+		if strings.HasPrefix(trimmed, "{") {
 			var nested upstreamErrorEnvelope
 			if json.Unmarshal([]byte(trimmed), &nested) == nil {
 				collectEnvelopeSignals(nested, signals)
+			}
+		} else if strings.HasPrefix(trimmed, "[") {
+			var nestedArr []upstreamErrorEnvelope
+			if json.Unmarshal([]byte(trimmed), &nestedArr) == nil {
+				for _, item := range nestedArr {
+					collectEnvelopeSignals(item, signals)
+				}
 			}
 		}
 	}

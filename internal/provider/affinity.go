@@ -212,41 +212,21 @@ func joinTextBlocks(v any) string {
 	return ""
 }
 
-func extractContentText(raw any) string {
-	switch c := raw.(type) {
-	case string:
-		return c
-	case []any:
-		var parts []string
-		for _, b := range c {
-			bMap, ok := b.(map[string]any)
-			if !ok {
-				continue
-			}
-			if text, ok := bMap["text"].(string); ok && text != "" {
-				parts = append(parts, text)
-			}
-		}
-		return strings.Join(parts, "\n")
-	}
-	return ""
-}
-
 // FirstUserText returns the text of the first user message, as a plain string
 // or concatenated text blocks (Anthropic content arrays or Responses input).
 // Used for upstream conversation tagging (CodeBuddy X-Conversation-ID) and as
 // part of the content-fingerprint affinity fallback.
 func FirstUserText(bodyMap map[string]any) string {
-	if msgs, ok := bodyMap["messages"].([]any); ok {
+	if msgs, ok := bodyMap["messages"].([]any); ok && len(msgs) > 0 {
 		for _, m := range msgs {
 			msgMap, ok := m.(map[string]any)
 			if !ok {
 				continue
 			}
-			if role, _ := msgMap["role"].(string); role != "user" {
+			if role, _ := msgMap["role"].(string); !strings.EqualFold(role, "user") {
 				continue
 			}
-			if txt := extractContentText(msgMap["content"]); txt != "" {
+			if txt := joinTextBlocks(msgMap["content"]); txt != "" {
 				return txt
 			}
 		}
@@ -254,7 +234,9 @@ func FirstUserText(bodyMap map[string]any) string {
 	}
 	switch inp := bodyMap["input"].(type) {
 	case string:
-		return inp
+		if strings.TrimSpace(inp) != "" {
+			return inp
+		}
 	case []any:
 		for _, item := range inp {
 			itemMap, ok := item.(map[string]any)
@@ -262,12 +244,11 @@ func FirstUserText(bodyMap map[string]any) string {
 				continue
 			}
 			role, _ := itemMap["role"].(string)
-			itemType, _ := itemMap["type"].(string)
-			if role == "user" || (role == "" && itemType == "input_text") {
-				if txt := extractContentText(itemMap["content"]); txt != "" {
+			if strings.EqualFold(role, "user") || role == "" {
+				if txt := joinTextBlocks(itemMap["content"]); txt != "" {
 					return txt
 				}
-				if txt, ok := itemMap["text"].(string); ok && txt != "" {
+				if txt, ok := itemMap["text"].(string); ok && strings.TrimSpace(txt) != "" {
 					return txt
 				}
 			}

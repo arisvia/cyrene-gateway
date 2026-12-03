@@ -1194,3 +1194,40 @@ func TestQoderPlanRefusalLowRetrySecYieldsToSibling(t *testing.T) {
 		t.Error("expected plan-refused account to be model-locked")
 	}
 }
+
+func TestQoderCommittedHeadersNoYieldAndSanitizesNewlines(t *testing.T) {
+	srv, database := setupTestServer(t)
+	c1 := &model.ProviderConnection{
+		ID: "q-com-1", Provider: "qoder", AuthType: "oauth", IsActive: true, Priority: 1,
+		Data: model.ConnectionData{AccessToken: "dt-1", ProviderSpecificData: map[string]any{"userId": "u-com-1"}},
+	}
+	c2 := &model.ProviderConnection{
+		ID: "q-com-2", Provider: "qoder", AuthType: "oauth", IsActive: true, Priority: 5,
+		Data: model.ConnectionData{AccessToken: "dt-2", ProviderSpecificData: map[string]any{"userId": "u-com-2"}},
+	}
+	for _, c := range []*model.ProviderConnection{c1, c2} {
+		if err := database.CreateConnection(c); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	mi := model.ModelInfo{Provider: "qoder", Model: "dfmodel"}
+	if srv.qoderQueueYield(c1, mi, 30, true, false) {
+		t.Fatal("qoderQueueYield must decline once stream headers are committed")
+	}
+	if !srv.qoderQueueYield(c1, mi, 30, false, false) {
+		t.Fatal("qoderQueueYield should yield to idle sibling before headers are committed")
+	}
+
+	w := httptest.NewRecorder()
+	srv.writeQoderFailure(w, nil, nil, "line1\r\nline2", true)
+	body := w.Body.String()
+	for _, line := range strings.Split(body, "\n") {
+		if strings.HasPrefix(line, "data:") && strings.Contains(line, "\r") {
+			t.Fatalf("SSE data line must not contain carriage return: %q", line)
+		}
+	}
+	if !strings.HasPrefix(body, "event: error\ndata: ") || strings.Count(body, "data: ") != 1 {
+		t.Fatalf("multiline failure broke SSE data framing: %q", body)
+	}
+}

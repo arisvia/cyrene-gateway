@@ -551,3 +551,17 @@ func TestSelectCredentialByStrategy(t *testing.T) {
 		t.Fatalf("balanced routing must alternate per turn even with sessionKey, got %v then %v", a, b)
 	}
 }
+
+func TestCheckFallbackErrorNumericStatusMsgAndEmptyPricingURL(t *testing.T) {
+	// Numeric status in JSON error body + "msg" field must classify as quota exhaustion.
+	res := CheckFallbackError(200, `{"error":{"status":429,"msg":"insufficient quota on this account"}}`, 0)
+	if !res.ShouldFallback || res.Cooldown != CooldownQuota {
+		t.Fatalf("numeric error.status + msg expected CooldownQuota fallback, got %+v", res)
+	}
+
+	// Non-numeric JSON null code must not break unmarshaling, and empty pricingUrl must not park 15m.
+	resEmptyPricing := CheckFallbackError(403, `{"code":null,"pricingUrl":"","message":"temporary policy check"}`, 0)
+	if resEmptyPricing.Cooldown == CooldownQuota {
+		t.Fatalf("empty pricingUrl must not trigger 15m CooldownQuota, got %+v", resEmptyPricing)
+	}
+}

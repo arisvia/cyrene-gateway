@@ -177,20 +177,31 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The first eligible account decides the branch: connections that are not
-	// native Anthropic (API-key OpenAI-shape overrides, Qoder, Antigravity)
-	// delegate to the chat pipeline, which walks its own account pool.
-	conn := s.selectAvailableConnection(conns, modelInfo.Model, nil, sessionKey)
+	nativeConns, hasNonNativeActive := filterNativeTargetConnections(providerInfo, conns, "anthropic")
+	if len(nativeConns) == 0 {
+		s.handleMessagesViaChat(w, r, reqBody, modelStr, stream, effortOverride)
+		return
+	}
+
+	// Only native Anthropic credentials enter the passthrough pool; non-native
+	// credentials stay untouched in case all native accounts fail over below.
+	conn := s.selectAvailableConnection(nativeConns, modelInfo.Model, nil, sessionKey)
 	if conn == nil {
-		setPoolRetryAfter(w, conns)
+		if hasNonNativeActive {
+			s.handleMessagesViaChat(w, r, reqBody, modelStr, stream, effortOverride)
+			return
+		}
+		setPoolRetryAfter(w, nativeConns)
 		writeAnthropicError(w, http.StatusServiceUnavailable, fmt.Sprintf("all accounts rate-limited for provider: %s", modelInfo.Provider))
 		return
 	}
 	s.tryRefreshToken(conn)
-	baseURL, effectiveAPIType := effectiveProviderTarget(providerInfo, conn)
-	if effectiveAPIType != "anthropic" || baseURL == "" {
-		s.handleMessagesViaChat(w, r, reqBody, modelStr, stream, effortOverride)
-		return
+
+	// Keep an unmutated copy before rewriting model/TokenSaver/cache_control in
+	// case every native Anthropic account fails over and delegates via Chat.
+	fallbackReqBody := reqBody
+	if hasNonNativeActive {
+		fallbackReqBody = cloneJSONMap(reqBody)
 	}
 
 	// Body preparation is account-independent: mutate and marshal once.
@@ -247,32 +258,19 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 			slog.Int("status", status),
 		)
 		s.publishRequestEvent(r, RequestEvent{Type: "fallback", Provider: modelInfo.Provider, Model: modelInfo.Model, Status: "fallback", Endpoint: resolveRequestEndpoint(r, "/v1/messages")})
-		cur = nil
-		for {
-			next := s.selectAvailableConnection(conns, modelInfo.Model, tried, sessionKey)
-			if next == nil {
-				break
-			}
+		next := s.selectAvailableConnection(nativeConns, modelInfo.Model, tried, sessionKey)
+		if next != nil {
 			tried[next.ID] = true
 			s.tryRefreshToken(next)
-			if b, e := effectiveProviderTarget(providerInfo, next); e == "anthropic" && b != "" {
-				cur = next
-				break
-			}
 		}
+		cur = next
 	}
-	for i := range conns {
-		c := &conns[i]
-		if !c.IsActive || tried[c.ID] {
-			continue
-		}
-		if b, e := effectiveProviderTarget(providerInfo, c); e != "anthropic" && b != "" {
-			s.handleMessagesViaChat(w, r, reqBody, modelStr, stream, effortOverride)
-			return
-		}
+	if hasNonNativeActive {
+		s.handleMessagesViaChat(w, r, fallbackReqBody, modelStr, stream, effortOverride)
+		return
 	}
 	if lastStatus == 0 {
-		setPoolRetryAfter(w, conns)
+		setPoolRetryAfter(w, nativeConns)
 		writeAnthropicError(w, http.StatusServiceUnavailable, fmt.Sprintf("no eligible accounts for provider: %s", modelInfo.Provider))
 		return
 	}
@@ -348,15 +346,16 @@ func (s *Server) attemptMessagesPassthrough(
 			// failover walk) for a cancellation that no account caused.
 			return false, 0, nil
 		}
-		slog.Error("Messages upstream request failed", "error", err, "provider", modelInfo.Provider, "url", targetURL)
-		provider.ApplyErrorState(conn, http.StatusBadGateway, err.Error())
+		msg := sanitizeTransportError(err)
+		slog.Error("Messages upstream request failed", "error", msg, "provider", modelInfo.Provider)
+		provider.ApplyErrorState(conn, http.StatusBadGateway, msg)
 		s.DB.UpdateConnectionHealth(conn.ID, conn.Data)
-		return true, http.StatusBadGateway, []byte(fmt.Sprintf("upstream request failed: %v", err))
+		return true, http.StatusBadGateway, []byte("upstream request failed: " + msg)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		errBody, _ := io.ReadAll(resp.Body)
+		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 		slog.Warn("Messages upstream error response", "status", resp.StatusCode, "provider", modelInfo.Provider, "body", string(errBody))
 		provider.ApplyErrorState(conn, resp.StatusCode, string(errBody))
 		s.DB.UpdateConnectionHealth(conn.ID, conn.Data)

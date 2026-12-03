@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"math"
 	"net/http"
+	"net/url"
 	"runtime/debug"
 	"strconv"
 	"strings"
@@ -61,7 +63,7 @@ func wrapErrorWithHint(statusCode int, errBody []byte, providerID string) []byte
 
 	// Try to inject hint into existing JSON error object
 	var obj map[string]any
-	if err := json.Unmarshal(errBody, &obj); err == nil {
+	if err := json.Unmarshal(errBody, &obj); err == nil && obj != nil {
 		if errObj, ok := obj["error"].(map[string]any); ok {
 			errObj["hint"] = hint
 		} else {
@@ -80,6 +82,40 @@ func wrapErrorWithHint(statusCode int, errBody []byte, providerID string) []byte
 		},
 	})
 	return out
+}
+
+// sanitizeTransportError strips URL query parameters (such as AuthQuery API keys)
+// from upstream transport errors before surfacing or persisting them.
+func sanitizeTransportError(err error) string {
+	if err == nil {
+		return ""
+	}
+	var ue *url.Error
+	if !errors.As(err, &ue) || ue.URL == "" {
+		return err.Error()
+	}
+	return strings.ReplaceAll(ue.Error(), ue.URL, "[redacted-url]")
+}
+
+// cloneJSONMap returns a deep copy of a decoded JSON object so passthrough
+// attempts can mutate headers/payload fields without poisoning fallback paths.
+func cloneJSONMap(src map[string]any) map[string]any {
+	if src == nil {
+		return map[string]any{}
+	}
+	raw, err := json.Marshal(src)
+	if err != nil {
+		cp := make(map[string]any, len(src))
+		for k, v := range src {
+			cp[k] = v
+		}
+		return cp
+	}
+	var dst map[string]any
+	if err := json.Unmarshal(raw, &dst); err != nil || dst == nil {
+		return map[string]any{}
+	}
+	return dst
 }
 
 // writeModelNotFoundError emits the OpenAI-shaped 404 SDKs classify as terminal.

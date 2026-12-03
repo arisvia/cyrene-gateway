@@ -13,12 +13,14 @@ type DB struct {
 	conn          *sql.DB
 	cacheMu       sync.RWMutex
 	settingsCache *Settings
+	settingsGen   uint64
 	kvScopeCache  map[string]map[string]string
 }
 
 func (d *DB) invalidateCaches() {
 	d.cacheMu.Lock()
 	d.settingsCache = nil
+	d.settingsGen++
 	d.kvScopeCache = nil
 	d.cacheMu.Unlock()
 }

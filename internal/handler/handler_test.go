@@ -1479,3 +1479,71 @@ func TestChatToResponsesUpstream_NonStreamAndStream(t *testing.T) {
 		t.Fatalf("expected [DONE] in stream output, got:\n%s", resStream)
 	}
 }
+
+func TestWrapErrorWithHintAndSettingsAuthGuards(t *testing.T) {
+	// JSON null error body must not panic in wrapErrorWithHint.
+	for _, code := range []int{http.StatusForbidden, http.StatusTooManyRequests} {
+		wrapped := wrapErrorWithHint(code, []byte("null"), "openai")
+		var parsed map[string]any
+		if err := json.Unmarshal(wrapped, &parsed); err != nil {
+			t.Fatalf("status=%d invalid json: %v (%s)", code, err, wrapped)
+		}
+		errObj, ok := parsed["error"].(map[string]any)
+		if !ok || errObj["hint"] == "" {
+			t.Fatalf("status=%d missing fallback error.hint: %s", code, wrapped)
+		}
+	}
+
+	srv, database := setupTestServer(t)
+
+	// Null JSON bodies must be rejected cleanly on PUT and PATCH.
+	for _, method := range []string{http.MethodPut, http.MethodPatch} {
+		w := httptest.NewRecorder()
+		srv.Handler.ServeHTTP(w, newLocalRequest(method, "/api/settings", strings.NewReader("null")))
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("%s /api/settings null body expected 400, got %d: %s", method, w.Code, w.Body.String())
+		}
+	}
+
+	// Configure an admin password and sign in.
+	wSetup := httptest.NewRecorder()
+	srv.Handler.ServeHTTP(wSetup, newLocalRequest(http.MethodPost, "/api/auth/password", strings.NewReader(`{"password":"admin-password-123"}`)))
+	if wSetup.Code != http.StatusOK {
+		t.Fatalf("auth setup failed: %d %s", wSetup.Code, wSetup.Body.String())
+	}
+	wLogin := httptest.NewRecorder()
+	srv.Handler.ServeHTTP(wLogin, newLocalRequest(http.MethodPost, "/api/auth/login", strings.NewReader(`{"password":"admin-password-123"}`)))
+	if wLogin.Code != http.StatusOK || len(wLogin.Result().Cookies()) == 0 {
+		t.Fatalf("auth login failed: %d", wLogin.Code)
+	}
+	cookie := wLogin.Result().Cookies()[0]
+	orig, err := database.GetSettings()
+	if err != nil || orig.PasswordHash == "" {
+		t.Fatalf("expected non-empty password hash after setup, err=%v", err)
+	}
+
+	// Case-variant PasswordHash/HasPassword fields must be ignored by PATCH and PUT.
+	reqPatch := newLocalRequest(http.MethodPatch, "/api/settings", strings.NewReader(`{"PasswordHash":"","HasPassword":false,"apiKeyRpm":42}`))
+	reqPatch.AddCookie(cookie)
+	wPatch := httptest.NewRecorder()
+	srv.Handler.ServeHTTP(wPatch, reqPatch)
+	if wPatch.Code != http.StatusOK {
+		t.Fatalf("PATCH settings failed: %d %s", wPatch.Code, wPatch.Body.String())
+	}
+	afterPatch, _ := database.GetSettings()
+	if afterPatch.PasswordHash != orig.PasswordHash || afterPatch.APIKeyRPM != 42 {
+		t.Fatalf("PATCH altered passwordHash or missed field: hashEqual=%v rpm=%d", afterPatch.PasswordHash == orig.PasswordHash, afterPatch.APIKeyRPM)
+	}
+
+	reqPut := newLocalRequest(http.MethodPut, "/api/settings", strings.NewReader(`{"PasswordHash":"attacker-hash","requireLogin":true,"rtkLevel":"balanced"}`))
+	reqPut.AddCookie(cookie)
+	wPut := httptest.NewRecorder()
+	srv.Handler.ServeHTTP(wPut, reqPut)
+	if wPut.Code != http.StatusOK {
+		t.Fatalf("PUT settings failed: %d %s", wPut.Code, wPut.Body.String())
+	}
+	afterPut, _ := database.GetSettings()
+	if afterPut.PasswordHash != orig.PasswordHash {
+		t.Fatalf("PUT overwrote passwordHash with attacker value!")
+	}
+}

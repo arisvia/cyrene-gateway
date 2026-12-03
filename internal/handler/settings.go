@@ -2,9 +2,11 @@ package handler
 
 import (
 	"encoding/json"
+	"io"
 	"maps"
 	"net/http"
 	"slices"
+	"strings"
 
 	"github.com/arisvia/cyrene-gateway/internal/auth"
 	"github.com/arisvia/cyrene-gateway/internal/db"
@@ -29,8 +31,18 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
+	raw, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "failed to read request body"})
+		return
+	}
+	var probe map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &probe); err != nil || probe == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON"})
+		return
+	}
 	var settings db.Settings
-	if err := json.NewDecoder(r.Body).Decode(&settings); err != nil {
+	if err := json.Unmarshal(raw, &settings); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON"})
 		return
 	}
@@ -41,9 +53,11 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Preserve password hash if omitted/empty (passwords are set via /api/auth/password)
-	if settings.PasswordHash == "" && current != nil {
+	// Passwords are only mutated via /api/auth/password; never accept passwordHash from settings API.
+	if current != nil {
 		settings.PasswordHash = current.PasswordHash
+	} else {
+		settings.PasswordHash = ""
 	}
 
 	// Guard: cannot require login without an initialized password (prevents lockout)
@@ -82,7 +96,7 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 // the full settings blob.
 func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 	var patch map[string]json.RawMessage
-	if err := json.NewDecoder(r.Body).Decode(&patch); err != nil {
+	if err := json.NewDecoder(r.Body).Decode(&patch); err != nil || patch == nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON"})
 		return
 	}
@@ -92,8 +106,12 @@ func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to get settings"})
 		return
 	}
-	// Do not allow wiping or mutating password hash via generic patch; password is set via /api/auth/password
-	delete(patch, "passwordHash")
+	// Strip case-insensitively so callers cannot overwrite or wipe passwordHash via casing.
+	for k := range patch {
+		if strings.EqualFold(k, "passwordHash") || strings.EqualFold(k, "hasPassword") {
+			delete(patch, k)
+		}
+	}
 
 	// Marshal current settings, unmarshal patch on top, re-save
 	currentBytes, _ := json.Marshal(current)
@@ -106,6 +124,11 @@ func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 	if err := json.Unmarshal(mergedBytes, &updated); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid patch data"})
 		return
+	}
+	if current != nil {
+		updated.PasswordHash = current.PasswordHash
+	} else {
+		updated.PasswordHash = ""
 	}
 
 	// Guard: cannot require login without an initialized password (prevents lockout)

@@ -45,6 +45,9 @@ func (a *anthropicResponseAdapter) Header() http.Header {
 }
 
 func (a *anthropicResponseAdapter) WriteHeader(statusCode int) {
+	if a.headerWritten {
+		return
+	}
 	a.statusCode = statusCode
 	if statusCode < 200 || statusCode >= 300 {
 		a.w.WriteHeader(statusCode)

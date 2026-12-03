@@ -66,6 +66,7 @@ func DefaultSettings() *Settings {
 func (d *DB) GetSettings() (*Settings, error) {
 	d.cacheMu.RLock()
 	cached := d.settingsCache
+	gen := d.settingsGen
 	d.cacheMu.RUnlock()
 	if cached != nil {
 		return cloneSettings(cached), nil
@@ -84,7 +85,9 @@ func (d *DB) GetSettings() (*Settings, error) {
 	}
 
 	d.cacheMu.Lock()
-	d.settingsCache = cloneSettings(s)
+	if d.settingsGen == gen {
+		d.settingsCache = cloneSettings(s)
+	}
 	d.cacheMu.Unlock()
 	return s, nil
 }
@@ -101,6 +104,7 @@ func (d *DB) SaveSettings(s *Settings) error {
 		return err
 	}
 	d.cacheMu.Lock()
+	d.settingsGen++
 	d.settingsCache = cloneSettings(s)
 	d.cacheMu.Unlock()
 	return nil

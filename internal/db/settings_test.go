@@ -1,6 +1,9 @@
 package db
 
-import "testing"
+import (
+	"sync"
+	"testing"
+)
 
 // Stored rows predate loopGuardEnabled, so the default must come from
 // DefaultSettings() rather than the JSON zero value.
@@ -108,5 +111,43 @@ func TestSettingsAndKVCacheIsolationAndInvalidation(t *testing.T) {
 	list3, err := d.KVList("disabled")
 	if err != nil || len(list3) != 0 {
 		t.Fatalf("KVBatchDelete did not invalidate cache: %+v err=%v", list3, err)
+	}
+}
+
+func TestSettingsCacheGenerationPreventsStaleOverwrite(t *testing.T) {
+	d := setupTestDB(t)
+
+	var wg sync.WaitGroup
+	for i := range 12 {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			for range 15 {
+				d.invalidateCaches()
+				_, _ = d.GetSettings()
+				if idx%3 == 0 {
+					s, err := d.GetSettings()
+					if err == nil {
+						s.RTKEnabled = true
+						_ = d.SaveSettings(s)
+					}
+				}
+			}
+		}(i)
+	}
+	wg.Wait()
+
+	final := DefaultSettings()
+	final.RTKEnabled = false
+	final.AccountRoutingStrategy = "balanced"
+	if err := d.SaveSettings(final); err != nil {
+		t.Fatal(err)
+	}
+	got, err := d.GetSettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.RTKEnabled || got.AccountRoutingStrategy != "balanced" {
+		t.Fatalf("settings cache returned stale snapshot: %+v", got)
 	}
 }

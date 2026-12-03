@@ -287,3 +287,25 @@ func TestSessionKeyFromContentFallbackSupportsResponsesInput(t *testing.T) {
 		t.Fatalf("plain string input must fingerprint cleanly, got %q", kStr)
 	}
 }
+
+func TestFirstUserTextEdgeCases(t *testing.T) {
+	// Empty messages array must fall through to Responses input with case-insensitive role.
+	if got := FirstUserText(map[string]any{
+		"messages": []any{},
+		"input":    []any{map[string]any{"role": "User", "content": "from input"}},
+	}); got != "from input" {
+		t.Fatalf("empty messages fallback got %q, want %q", got, "from input")
+	}
+
+	// Omitted role in Responses input items defaults to user text.
+	if got := FirstUserText(map[string]any{
+		"input": []any{map[string]any{"text": "role omitted"}},
+	}); got != "role omitted" {
+		t.Fatalf("omitted role got %q, want %q", got, "role omitted")
+	}
+
+	// Whitespace-only string input must not pollute session affinity fingerprints.
+	if got := FirstUserText(map[string]any{"input": "   \n\t  "}); got != "" {
+		t.Fatalf("whitespace-only input got %q, want empty", got)
+	}
+}

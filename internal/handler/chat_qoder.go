@@ -408,8 +408,9 @@ func (s *Server) handleQoderChat(w http.ResponseWriter, r *http.Request, req Cha
 					"client canceled during qoder upstream request")
 				return false, 0, nil
 			}
-			slog.Error("Qoder upstream request failed", "error", err, "connection", conn.ID)
-			msg := "qoder upstream request failed: " + err.Error()
+			errDetail := sanitizeTransportError(err)
+			slog.Error("Qoder upstream request failed", "error", errDetail, "connection", conn.ID)
+			msg := "qoder upstream request failed: " + errDetail
 			if headersCommitted {
 				fmt.Fprintf(w, "event: error\ndata: {\"error\":{\"message\":%q,\"type\":\"upstream_error\",\"code\":502}}\n\n", msg)
 				flusher.Flush()
@@ -424,7 +425,7 @@ func (s *Server) handleQoderChat(w http.ResponseWriter, r *http.Request, req Cha
 
 		// Check if the response is an explicit HTTP error
 		if res.StatusCode < 200 || res.StatusCode >= 300 {
-			errBody, _ := io.ReadAll(res.Body)
+			errBody, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
 			res.Body.Close()
 
 			// Check if this error status represents queue waiting (10605 / isQueued).
@@ -435,7 +436,7 @@ func (s *Server) handleQoderChat(w http.ResponseWriter, r *http.Request, req Cha
 				// A sibling account can answer now: park this one for the model it is
 				// queued on and hand the request over, instead of spending the client's
 				// patience on a queue that may not drain for minutes.
-				if s.qoderQueueYield(conn, modelInfo, sig.RetryAfterSec, false, sig.PlanRefusal()) {
+				if s.qoderQueueYield(conn, modelInfo, sig.RetryAfterSec, headersCommitted, sig.PlanRefusal()) {
 					return true, http.StatusServiceUnavailable, errBody
 				}
 				// A plan refusal on the only (or first-picked) account is not
@@ -472,7 +473,9 @@ func (s *Server) handleQoderChat(w http.ResponseWriter, r *http.Request, req Cha
 			s.persistQoderFailure(r, modelInfo.Provider, modelInfo.Model, conn, endpoint, start, res.StatusCode, string(errBody), errDetail, extractPromptSummary(req.Messages), countTurns(req.Messages))
 
 			if headersCommitted {
-				fmt.Fprintf(w, "event: error\ndata: %s\n\n", string(errBody))
+				_, norm := normalizeQoderFailure(string(errBody))
+				norm = strings.ReplaceAll(strings.ReplaceAll(norm, "\r", ""), "\n", " ")
+				fmt.Fprintf(w, "event: error\ndata: %s\n\n", norm)
 				flusher.Flush()
 				return false, 0, nil
 			}
@@ -729,7 +732,7 @@ func (s *Server) proxyQoderNonStreaming(w http.ResponseWriter, r *http.Request, 
 		}
 		return failOrRetry(message)
 	}
-	s.markQoderAccountHealthy(conn)
+	s.markAccountHealthy(conn)
 	if id == "" {
 		id = "chatcmpl-qoder-" + generateID()[:12]
 	}
@@ -849,7 +852,7 @@ func (s *Server) proxyQoderStreaming(w http.ResponseWriter, r *http.Request, res
 	}
 
 	// Stream is healthy: clear stale error state and commit HTTP 200 headers
-	s.markQoderAccountHealthy(conn)
+	s.markAccountHealthy(conn)
 	if w.Header().Get("Content-Type") == "" {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("Cache-Control", "no-cache, no-transform")
@@ -951,16 +954,6 @@ func (s *Server) proxyQoderStreaming(w http.ResponseWriter, r *http.Request, res
 	}
 	s.writeQoderFailure(w, conn, uc, message, true)
 	return false, 0, nil
-}
-
-func (s *Server) markQoderAccountHealthy(conn *model.ProviderConnection) {
-	if conn == nil {
-		return
-	}
-	provider.ResetAccountState(conn)
-	if s.DB != nil {
-		_ = s.DB.UpdateConnectionHealth(conn.ID, conn.Data)
-	}
 }
 
 func normalizeQoderFailure(data string) (int, string) {
@@ -1083,6 +1076,7 @@ func (s *Server) writeQoderFailure(w http.ResponseWriter, conn *model.ProviderCo
 			w.Header().Set("Content-Type", "text/event-stream")
 			w.WriteHeader(status)
 		}
+		data = strings.ReplaceAll(strings.ReplaceAll(data, "\r", ""), "\n", " ")
 		fmt.Fprintf(w, "event: error\ndata: %s\n\n", data)
 		if flusher, ok := w.(http.Flusher); ok {
 			flusher.Flush()

@@ -239,6 +239,7 @@ func (s *Server) handleGeminiGenerateContent(w http.ResponseWriter, r *http.Requ
 		endpointPrefix = "/v1/models/"
 	}
 	endpoint := endpointPrefix + modelAction
+	sessionKey := resolveSessionKey(r, reqMap)
 	if s.tryNativeGeminiPassthrough(w, r, reqMap, rawBody, modelStr, endpoint, isStream) {
 		return
 	}
@@ -266,6 +267,9 @@ func (s *Server) handleGeminiGenerateContent(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	newReq.Header = r.Header.Clone()
+	if sessionKey != "" && newReq.Header.Get("X-Cyrene-Session-ID") == "" {
+		newReq.Header.Set("X-Cyrene-Session-ID", sessionKey)
+	}
 	// Keep client identity intact for tenant scoping (session affinity fallback).
 	newReq.RemoteAddr = r.RemoteAddr
 	// Preserve the inbound query string (e.g. Gemini REST "?key=<k>") so the

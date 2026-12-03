@@ -10,6 +10,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -640,11 +641,12 @@ func (s *Server) attemptSingleModelChat(
 				"client canceled while waiting for the upstream response: "+err.Error())
 			return false, 0, nil
 		}
-		slog.Error("Upstream request failed", "error", err, "provider", modelInfo.Provider, "connection", conn.ID)
+		msg := sanitizeTransportError(err)
+		slog.Error("Upstream request failed", "error", msg, "provider", modelInfo.Provider, "connection", conn.ID)
 		latencyMs := time.Since(start).Milliseconds()
 		s.publishRequestEvent(r, RequestEvent{Type: "failed", Provider: modelInfo.Provider, Model: modelInfo.Model, Status: "502", Endpoint: endpoint, LatencyMs: latencyMs})
 		// Transport failures are per-account as often as per-network.
-		return true, http.StatusBadGateway, []byte("upstream request failed: " + err.Error())
+		return true, http.StatusBadGateway, []byte("upstream request failed: " + msg)
 	}
 	defer resp.Body.Close()
 	// Phase 9: On-401 retry with token refresh
@@ -675,7 +677,7 @@ func (s *Server) attemptSingleModelChat(
 					}
 					latencyMs := time.Since(start).Milliseconds()
 					s.publishRequestEvent(r, RequestEvent{Type: "failed", Provider: modelInfo.Provider, Model: modelInfo.Model, Status: "502", Endpoint: endpoint, LatencyMs: latencyMs})
-					return true, http.StatusBadGateway, []byte("upstream request failed after refresh: " + err.Error())
+					return true, http.StatusBadGateway, []byte("upstream request failed after refresh: " + sanitizeTransportError(err))
 				}
 				defer resp.Body.Close()
 			}
@@ -767,17 +769,19 @@ func (s *Server) attemptSingleModelChat(
 			}
 			resp.Body = io.NopCloser(bytes.NewReader(respBytes))
 		} else {
+			if r.Context().Err() != nil {
+				s.saveAbandonedRequestDetail(r, req, modelInfo, conn.ID, endpoint, start, 499,
+					"client canceled while reading upstream response: "+sanitizeTransportError(readErr))
+				return false, 0, nil
+			}
 			// The body died mid-read: same class as a transport failure, never
 			// a silent empty 200 to the client.
 			return true, http.StatusBadGateway, []byte(`{"error":{"message":"failed to read upstream response","type":"upstream_error"}}`)
 		}
 	}
 
-	// Reset error state on success
-	provider.ResetAccountState(conn)
-	s.DB.UpdateConnectionHealth(conn.ID, conn.Data)
-
-	// Response headers arrived; the selected upstream is reachable.
+	// Response headers arrived; account health is cleared only once the stream or
+	// body yields valid non-error output so frame-1 200 envelopes never reset backoff.
 	s.publishRequestEvent(r, RequestEvent{Type: "upstream_connected", Provider: modelInfo.Provider, Model: modelInfo.Model, Status: "upstream_connected", Endpoint: endpoint})
 
 	// Proxy the response with format translation
@@ -808,6 +812,16 @@ func (s *Server) attemptSingleModelChat(
 // proxyResponse handles streaming and non-streaming response proxying with format translation.
 func (s *Server) proxyResponse(w http.ResponseWriter, r *http.Request, resp *http.Response, clientStream, upstreamStream bool, format translator.Format, model string, uc *usageContext) {
 	_, _, _ = s.proxyResponseWithConn(w, r, resp, clientStream, upstreamStream, format, model, uc, nil)
+}
+
+func (s *Server) markAccountHealthy(conn *model.ProviderConnection) {
+	if conn == nil {
+		return
+	}
+	provider.ResetAccountState(conn)
+	if s.DB != nil {
+		_ = s.DB.UpdateConnectionHealth(conn.ID, conn.Data)
+	}
 }
 
 func (s *Server) proxyResponseWithConn(w http.ResponseWriter, r *http.Request, resp *http.Response, clientStream, upstreamStream bool, format translator.Format, model string, uc *usageContext, conn *model.ProviderConnection) (bool, int, []byte) {
@@ -851,13 +865,42 @@ func (s *Server) streamFromJSONResponseWithConn(w http.ResponseWriter, r *http.R
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "failed to read upstream response"})
 		return false, 0, nil
 	}
+	u := extractUsageByFormat(format, body)
+	var protocolError struct {
+		Error json.RawMessage `json:"error"`
+	}
+	if json.Unmarshal(body, &protocolError) == nil && len(protocolError.Error) > 0 && string(protocolError.Error) != "null" {
+		if retry, st, eb := s.tryGenericPreHeaderFailover(conn, uc, mustJSON(map[string]json.RawMessage{"error": protocolError.Error})); retry {
+			return true, st, eb
+		}
+		if uc != nil {
+			uc.Status = http.StatusBadGateway
+		}
+		s.recordUsage(uc, u)
+		flusher, _ := w.(http.Flusher)
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Cache-Control", "no-cache, no-transform")
+		w.Header().Set("Connection", "keep-alive")
+		w.Header().Set("X-Accel-Buffering", "no")
+		w.Header().Set("X-Cyrene-Served-Model", model)
+		w.WriteHeader(http.StatusOK)
+		fmt.Fprintf(w, "data: {\"error\":%s}\n\ndata: [DONE]\n\n", mustJSON(protocolError.Error))
+		if flusher != nil {
+			flusher.Flush()
+		}
+		return false, 0, nil
+	}
 	if format != translator.FormatOpenAI {
 		translated, terr := translator.TranslateResponse(format, body, model)
 		if terr != nil {
+			s.recordReadFailure(r, uc, u)
 			writeJSON(w, http.StatusBadGateway, map[string]string{"error": "invalid upstream response: " + terr.Error()})
 			return false, 0, nil
 		}
 		body = translated
+		if ou := extractUsageByFormat(translator.FormatOpenAI, body); ou.TotalTokens > 0 {
+			u = ou
+		}
 	}
 
 	var full struct {
@@ -879,10 +922,17 @@ func (s *Server) streamFromJSONResponseWithConn(w http.ResponseWriter, r *http.R
 		}
 	}
 
-	u := extractUsageByFormat(translator.FormatOpenAI, body)
-	uc.Response = extractOpenAIMessageText(body)
+	if ou := extractUsageByFormat(translator.FormatOpenAI, body); ou.TotalTokens > 0 {
+		u = ou
+	}
+	if uc != nil {
+		uc.Response = extractOpenAIMessageText(body)
+	}
 	s.recordUsage(uc, u)
 
+	if unmarshalErr == nil && full.Error == nil {
+		s.markAccountHealthy(conn)
+	}
 	flusher, _ := w.(http.Flusher)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache, no-transform")
@@ -1026,16 +1076,44 @@ func (s *Server) tryGenericPreHeaderFailover(conn *model.ProviderConnection, uc 
 	errStr := strings.TrimSpace(string(errJSON))
 	status := http.StatusBadGateway
 	var errCode struct {
-		Code  int `json:"code"`
+		Code  json.RawMessage `json:"code"`
+		Type  string          `json:"type"`
 		Error *struct {
-			Code int `json:"code"`
+			Code json.RawMessage `json:"code"`
+			Type string          `json:"type"`
 		} `json:"error"`
 	}
+	parseCode := func(raw json.RawMessage) int {
+		trimmed := strings.TrimSpace(string(raw))
+		if trimmed == "" || trimmed == "null" {
+			return 0
+		}
+		var n int
+		if json.Unmarshal(raw, &n) == nil {
+			return n
+		}
+		var str string
+		if json.Unmarshal(raw, &str) == nil {
+			if n, err := strconv.Atoi(strings.TrimSpace(str)); err == nil {
+				return n
+			}
+		}
+		return 0
+	}
 	if json.Unmarshal(errJSON, &errCode) == nil {
-		if errCode.Error != nil && errCode.Error.Code >= 400 && errCode.Error.Code <= 599 {
-			status = errCode.Error.Code
-		} else if errCode.Code >= 400 && errCode.Code <= 599 {
-			status = errCode.Code
+		if errCode.Error != nil {
+			if c := parseCode(errCode.Error.Code); c >= 400 && c <= 599 {
+				status = c
+			} else if strings.EqualFold(errCode.Error.Type, "invalid_request_error") {
+				status = http.StatusBadRequest
+			}
+		}
+		if status == http.StatusBadGateway {
+			if c := parseCode(errCode.Code); c >= 400 && c <= 599 {
+				status = c
+			} else if strings.EqualFold(errCode.Type, "invalid_request_error") {
+				status = http.StatusBadRequest
+			}
 		}
 	}
 	if !provider.CheckFallbackError(status, errStr, conn.Data.BackoffLevel).ShouldFallback {
@@ -1250,6 +1328,7 @@ func (s *Server) aggregateSSEToNonStreamingWithConn(w http.ResponseWriter, r *ht
 	if lastUsage.TotalTokens > 0 {
 		respObj["usage"] = lastUsage.OpenAI()
 	}
+	s.markAccountHealthy(conn)
 	s.recordUsage(uc, lastUsage)
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("X-Cyrene-Served-Model", model)
@@ -1281,15 +1360,6 @@ func (s *Server) proxyNonStreamingWithConn(w http.ResponseWriter, r *http.Reques
 
 	// Extract usage before translation
 	u := extractUsageByFormat(format, body)
-	if format != translator.FormatOpenAI {
-		translated, err := translator.TranslateResponse(format, body, model)
-		if err != nil {
-			s.recordReadFailure(r, uc, u)
-			writeJSON(w, http.StatusBadGateway, map[string]string{"error": "invalid upstream response: " + err.Error()})
-			return false, 0, nil
-		}
-		body = translated
-	}
 	var protocolError struct {
 		Error json.RawMessage `json:"error"`
 	}
@@ -1301,7 +1371,24 @@ func (s *Server) proxyNonStreamingWithConn(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, http.StatusBadGateway, map[string]json.RawMessage{"error": protocolError.Error})
 		return false, 0, nil
 	}
-	if text := extractOpenAIMessageText(body); text != "" {
+	if format != translator.FormatOpenAI {
+		translated, err := translator.TranslateResponse(format, body, model)
+		if err != nil {
+			s.recordReadFailure(r, uc, u)
+			writeJSON(w, http.StatusBadGateway, map[string]string{"error": "invalid upstream response: " + err.Error()})
+			return false, 0, nil
+		}
+		body = translated
+		if err := json.Unmarshal(body, &protocolError); err == nil && len(protocolError.Error) > 0 && string(protocolError.Error) != "null" {
+			if retry, st, eb := s.tryGenericPreHeaderFailover(conn, uc, mustJSON(map[string]json.RawMessage{"error": protocolError.Error})); retry {
+				return true, st, eb
+			}
+			s.recordReadFailure(r, uc, u)
+			writeJSON(w, http.StatusBadGateway, map[string]json.RawMessage{"error": protocolError.Error})
+			return false, 0, nil
+		}
+	}
+	if text := extractOpenAIMessageText(body); text != "" && uc != nil {
 		uc.Response = text
 	}
 
@@ -1312,6 +1399,7 @@ func (s *Server) proxyNonStreamingWithConn(w http.ResponseWriter, r *http.Reques
 			slog.Int("completion_tokens", u.CompletionTokens),
 		)
 	}
+	s.markAccountHealthy(conn)
 	s.recordUsage(uc, u)
 
 	w.Header().Set("Content-Type", "application/json")
@@ -1359,6 +1447,14 @@ func (s *Server) proxyStreamingWithConn(w http.ResponseWriter, r *http.Request, 
 	var lastUsage usage.Usage
 	var respBuilder strings.Builder
 	streamingPublished := false
+	healthyMarked := false
+	markHealthy := func() {
+		if healthyMarked {
+			return
+		}
+		healthyMarked = true
+		s.markAccountHealthy(conn)
+	}
 	finished := make(map[int]bool)
 	fail := func(message string) {
 		ensureHeaders()
@@ -1455,6 +1551,7 @@ func (s *Server) proxyStreamingWithConn(w http.ResponseWriter, r *http.Request, 
 				flush()
 				return false, 0, nil
 			}
+			markHealthy()
 			ensureHeaders()
 			if u := usage.ExtractFromSSELine(chunkData); u.TotalTokens > 0 {
 				lastUsage = u
@@ -1489,6 +1586,7 @@ func (s *Server) proxyStreamingWithConn(w http.ResponseWriter, r *http.Request, 
 			break
 		}
 	}
+	markHealthy()
 	ensureHeaders()
 	if uc != nil {
 		uc.Response = respBuilder.String()

@@ -615,7 +615,11 @@ func UnwrapQoderSSELine(line, _ string) (data string, done bool) {
 			errType = "upstream_error"
 		}
 		if len(message) > 200 {
-			message = message[:200]
+			cut := 200
+			for cut > 0 && (message[cut]&0xC0) == 0x80 {
+				cut--
+			}
+			message = message[:cut]
 		}
 		data, _ := json.Marshal(map[string]any{"error": map[string]any{
 			"message": message, "type": errType, "code": status,

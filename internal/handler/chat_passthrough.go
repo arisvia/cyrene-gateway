@@ -326,14 +326,15 @@ func (s *Server) tryNativeResponsesPassthrough(
 	requestID := ensureRequestID(r)
 	w.Header().Set(requestIDHeader, requestID)
 
-	reqBody["model"] = modelInfo.Model
+	workBody := cloneJSONMap(reqBody)
+	workBody["model"] = modelInfo.Model
 	if modelEffort != "" {
-		if _, hasReasoning := reqBody["reasoning"]; !hasReasoning && modelEffort != "none" && modelEffort != "off" {
-			reqBody["reasoning"] = map[string]any{"effort": modelEffort}
+		if _, hasReasoning := workBody["reasoning"]; !hasReasoning && modelEffort != "none" && modelEffort != "off" {
+			workBody["reasoning"] = map[string]any{"effort": modelEffort}
 		}
 	}
 	if keyObj != nil && keyObj.SystemPrompt != "" {
-		rtk.InjectSystemPrompt(reqBody, "responses", keyObj.SystemPrompt)
+		rtk.InjectSystemPrompt(workBody, "responses", keyObj.SystemPrompt)
 	}
 
 	var settings *db.Settings
@@ -343,7 +344,7 @@ func (s *Server) tryNativeResponsesPassthrough(
 	cacheEnabled := settings != nil && settings.ResponseCacheEnabled && s.Cache != nil
 	var cacheKey string
 	if !clientStream && cacheEnabled && !cache.ShouldBypass(r.Header) {
-		cachePayload, _ := json.Marshal(reqBody)
+		cachePayload, _ := json.Marshal(workBody)
 		eligible, key, err := cache.IsEligible("responses:"+modelInfo.Provider, cachePayload, settings.ResponseCacheAll)
 		if err == nil && eligible {
 			cacheKey = key
@@ -375,18 +376,18 @@ func (s *Server) tryNativeResponsesPassthrough(
 	}
 
 	upstreamStream := clientStream || providerInfo.ForceStream
-	reqBody["stream"] = upstreamStream
-	s.applyTokenSaver(reqBody, "responses", modelInfo.Provider, modelStr, modelInfo.Model, r)
-	s.applyLoopGuard(reqBody, rawBody, "responses", modelInfo.Provider, modelStr, modelInfo.Model, reqBody["tools"] != nil)
+	workBody["stream"] = upstreamStream
+	s.applyTokenSaver(workBody, "responses", modelInfo.Provider, modelStr, modelInfo.Model, r)
+	s.applyLoopGuard(workBody, rawBody, "responses", modelInfo.Provider, modelStr, modelInfo.Model, workBody["tools"] != nil)
 
 	endpoint := resolveRequestEndpoint(r, "/v1/responses")
-	prompt, turns := extractResponsesPrompt(reqBody)
+	prompt, turns := extractResponsesPrompt(workBody)
 
 	tried := map[string]bool{conn.ID: true}
 	var lastStatus int
 	var lastBody []byte
 	for cur := conn; cur != nil; {
-		retryable, status, errBody := s.attemptResponsesPassthrough(w, r, reqBody, modelInfo, providerInfo, cur, endpoint, clientStream, upstreamStream, prompt, turns)
+		retryable, status, errBody := s.attemptResponsesPassthrough(w, r, workBody, modelInfo, providerInfo, cur, endpoint, clientStream, upstreamStream, prompt, turns)
 		if !retryable {
 			return true
 		}
@@ -516,9 +517,10 @@ func (s *Server) attemptResponsesPassthrough(
 		if r.Context().Err() != nil {
 			return false, 0, nil
 		}
-		provider.ApplyErrorState(conn, http.StatusBadGateway, err.Error())
+		msg := sanitizeTransportError(err)
+		provider.ApplyErrorState(conn, http.StatusBadGateway, msg)
 		_ = s.DB.UpdateConnectionHealth(conn.ID, conn.Data)
-		return true, http.StatusBadGateway, []byte("upstream request failed: " + err.Error())
+		return true, http.StatusBadGateway, []byte("upstream request failed: " + msg)
 	}
 	defer resp.Body.Close()
 
@@ -1001,11 +1003,12 @@ func (s *Server) tryNativeGeminiPassthrough(
 	requestID := ensureRequestID(r)
 	w.Header().Set(requestIDHeader, requestID)
 
+	workBody := cloneJSONMap(reqBody)
 	if modelEffort != "" {
-		injectGeminiEffortIfMissing(reqBody, modelEffort)
+		injectGeminiEffortIfMissing(workBody, modelEffort)
 	}
 	if keyObj != nil && keyObj.SystemPrompt != "" {
-		rtk.InjectSystemPrompt(reqBody, "gemini", keyObj.SystemPrompt)
+		rtk.InjectSystemPrompt(workBody, "gemini", keyObj.SystemPrompt)
 	}
 
 	var settings *db.Settings
@@ -1015,7 +1018,7 @@ func (s *Server) tryNativeGeminiPassthrough(
 	cacheEnabled := settings != nil && settings.ResponseCacheEnabled && s.Cache != nil
 	var cacheKey string
 	if !clientStream && cacheEnabled && !cache.ShouldBypass(r.Header) {
-		cachePayload, _ := json.Marshal(reqBody)
+		cachePayload, _ := json.Marshal(workBody)
 		eligible, key, err := cache.IsEligible("gemini:"+modelInfo.Provider+"/"+modelInfo.Model, cachePayload, settings.ResponseCacheAll)
 		if err == nil && eligible {
 			cacheKey = key
@@ -1046,17 +1049,17 @@ func (s *Server) tryNativeGeminiPassthrough(
 		w = rec
 	}
 
-	s.applyTokenSaver(reqBody, "gemini", modelInfo.Provider, modelStr, modelInfo.Model, r)
-	s.applyLoopGuard(reqBody, rawBody, "gemini", modelInfo.Provider, modelStr, modelInfo.Model, reqBody["tools"] != nil)
+	s.applyTokenSaver(workBody, "gemini", modelInfo.Provider, modelStr, modelInfo.Model, r)
+	s.applyLoopGuard(workBody, rawBody, "gemini", modelInfo.Provider, modelStr, modelInfo.Model, workBody["tools"] != nil)
 
-	payloadBytes, err := json.Marshal(reqBody)
+	payloadBytes, err := json.Marshal(workBody)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to encode gemini request"})
 		return true
 	}
 
 	upstreamStream := clientStream || providerInfo.ForceStream
-	prompt, turns := extractGeminiPrompt(reqBody)
+	prompt, turns := extractGeminiPrompt(workBody)
 
 	tried := map[string]bool{conn.ID: true}
 	var lastStatus int
@@ -1173,9 +1176,10 @@ func (s *Server) attemptGeminiPassthrough(
 		if r.Context().Err() != nil {
 			return false, 0, nil
 		}
-		provider.ApplyErrorState(conn, http.StatusBadGateway, err.Error())
+		msg := sanitizeTransportError(err)
+		provider.ApplyErrorState(conn, http.StatusBadGateway, msg)
 		_ = s.DB.UpdateConnectionHealth(conn.ID, conn.Data)
-		return true, http.StatusBadGateway, []byte("upstream request failed: " + err.Error())
+		return true, http.StatusBadGateway, []byte("upstream request failed: " + msg)
 	}
 	defer resp.Body.Close()
 

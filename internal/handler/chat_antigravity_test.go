@@ -1576,3 +1576,17 @@ func TestAntigravityThoughtSignatureAndCallIDRoundTrip(t *testing.T) {
 		})
 	}
 }
+
+func TestProxyAntigravityNonStreaming_NilConnZeroOutputNoPanic(t *testing.T) {
+	srv, _ := setupTestServer(t)
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Body:       io.NopCloser(strings.NewReader(`{"response":{"candidates":[]}}`)),
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+	}
+	w := httptest.NewRecorder()
+	retry := srv.proxyAntigravityNonStreaming(w, httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil), resp, "gemini-2.5-flash", nil, nil, false)
+	if !retry {
+		t.Fatal("expected zero-output non-streaming response to request retry without panicking on nil conn")
+	}
+}
