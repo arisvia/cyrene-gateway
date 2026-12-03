@@ -79,8 +79,8 @@ const qoderQueueYieldAfterSec = 15
 // of this provider can take the model right now. A single account has nowhere to
 // hand off to, and a client that named this provider explicitly is never rerouted to
 // a different provider on its behalf.
-func (s *Server) qoderQueueYield(conn *model.ProviderConnection, modelInfo model.ModelInfo, retrySec int, headersCommitted bool) bool {
-	if s.DB == nil || headersCommitted || retrySec < qoderQueueYieldAfterSec {
+func (s *Server) qoderQueueYield(conn *model.ProviderConnection, modelInfo model.ModelInfo, retrySec int, headersCommitted, planRefusal bool) bool {
+	if s.DB == nil || headersCommitted || (!planRefusal && retrySec < qoderQueueYieldAfterSec) {
 		return false
 	}
 	siblings, err := s.DB.ListConnectionsByProvider(modelInfo.Provider)
@@ -89,7 +89,7 @@ func (s *Server) qoderQueueYield(conn *model.ProviderConnection, modelInfo model
 	}
 	alternatives := 0
 	for _, c := range siblings {
-		if c.ID == conn.ID || provider.IsAccountUnavailable(c.Data.RateLimitedUntil) ||
+		if !c.IsActive || c.ID == conn.ID || provider.IsAccountUnavailable(c.Data.RateLimitedUntil) ||
 			provider.IsModelLockActive(&c, modelInfo.Model) {
 			continue
 		}
@@ -100,7 +100,13 @@ func (s *Server) qoderQueueYield(conn *model.ProviderConnection, modelInfo model
 	}
 
 	park := time.Duration(retrySec) * time.Second
-	if park > qoderQueueWaitBudget {
+	if planRefusal {
+		// Plan refusals are account-tier blocks rather than short congestion blips,
+		// so keep this account out of rotation across siblings for the quota window.
+		if park < provider.CooldownQuota {
+			park = provider.CooldownQuota
+		}
+	} else if park > qoderQueueWaitBudget {
 		park = qoderQueueWaitBudget
 	}
 	until := time.Now().Add(park)
@@ -111,10 +117,11 @@ func (s *Server) qoderQueueYield(conn *model.ProviderConnection, modelInfo model
 	// Keep the in-memory copy honest: this request's own bookkeeping must not treat
 	// the account as free again.
 	provider.SetModelLock(conn, modelInfo.Model, park)
-	slog.Info("Qoder account queued; parking it for this model and failing over",
+	slog.Info("Qoder account unavailable for model; parking and failing over",
 		slog.String("provider", modelInfo.Provider),
 		slog.String("model", modelInfo.Model),
 		slog.String("connection", conn.ID),
+		slog.Bool("planRefusal", planRefusal),
 		slog.Int("suggestedWaitSec", retrySec),
 		slog.Int("alternatives", alternatives))
 	return true
@@ -124,7 +131,7 @@ func (s *Server) qoderQueueYield(conn *model.ProviderConnection, modelInfo model
 // It returns retryable=true when this account failed in a way another account
 // could survive and nothing has been written to w yet, so the caller may retry
 // with the next connection.
-func (s *Server) handleQoderChat(w http.ResponseWriter, r *http.Request, req ChatCompletionRequest, rawBody []byte, modelInfo model.ModelInfo, conn *model.ProviderConnection, providerInfo provider.ProviderInfo) (retryable bool) {
+func (s *Server) handleQoderChat(w http.ResponseWriter, r *http.Request, req ChatCompletionRequest, rawBody []byte, modelInfo model.ModelInfo, conn *model.ProviderConnection, providerInfo provider.ProviderInfo) (retryable bool, status int, errBody []byte) {
 	psd := conn.Data.ProviderSpecificData
 	userID := ""
 	machineID := ""
@@ -141,7 +148,7 @@ func (s *Server) handleQoderChat(w http.ResponseWriter, r *http.Request, req Cha
 	}
 	if rawToken == "" {
 		// Missing credential on this account only; another may be usable.
-		return true
+		return true, 0, nil
 	}
 
 	clientTimeout := 5 * time.Minute
@@ -156,13 +163,13 @@ func (s *Server) handleQoderChat(w http.ResponseWriter, r *http.Request, req Cha
 	resolved, err := provider.ResolveQoderCredentialFor(conn.Provider, rawToken, userID, client)
 	if err != nil {
 		slog.Warn("Qoder PAT exchange failed", slog.String("connection", conn.ID), "error", err)
-		return true
+		return true, 0, nil
 	}
 	if resolved.UserID == "" {
 		resolved.UserID = userID
 	}
 	if resolved.UserID == "" {
-		return true
+		return true, 0, nil
 	}
 
 	ideVersion, _ := conn.Data.ProviderSpecificData["ideVersion"].(string)
@@ -391,7 +398,7 @@ func (s *Server) handleQoderChat(w http.ResponseWriter, r *http.Request, req Cha
 		if r.Context().Err() != nil {
 			s.saveAbandonedRequestDetail(r, req, modelInfo, conn.ID, endpoint, start, 499,
 				fmt.Sprintf("client canceled after %s while qoder model %s was queued", queueWaited.Round(time.Second), queueLabel()))
-			return false
+			return false, 0, nil
 		}
 		attemptsUsed = attempt + 1
 		res, key, err := sendAttempt(attempt > 0)
@@ -399,7 +406,7 @@ func (s *Server) handleQoderChat(w http.ResponseWriter, r *http.Request, req Cha
 			if r.Context().Err() != nil {
 				s.saveAbandonedRequestDetail(r, req, modelInfo, conn.ID, endpoint, start, 499,
 					"client canceled during qoder upstream request")
-				return false
+				return false, 0, nil
 			}
 			slog.Error("Qoder upstream request failed", "error", err, "connection", conn.ID)
 			msg := "qoder upstream request failed: " + err.Error()
@@ -407,10 +414,10 @@ func (s *Server) handleQoderChat(w http.ResponseWriter, r *http.Request, req Cha
 				fmt.Fprintf(w, "event: error\ndata: {\"error\":{\"message\":%q,\"type\":\"upstream_error\",\"code\":502}}\n\n", msg)
 				flusher.Flush()
 				s.saveAbandonedRequestDetail(r, req, modelInfo, conn.ID, endpoint, start, 502, msg)
-				return false
+				return false, 0, nil
 			}
 			// Transport failure is per-account as often as per-network.
-			return true
+			return true, http.StatusBadGateway, []byte(msg)
 		}
 
 		qoderKey = key
@@ -428,14 +435,14 @@ func (s *Server) handleQoderChat(w http.ResponseWriter, r *http.Request, req Cha
 				// A sibling account can answer now: park this one for the model it is
 				// queued on and hand the request over, instead of spending the client's
 				// patience on a queue that may not drain for minutes.
-				if s.qoderQueueYield(conn, modelInfo, sig.RetryAfterSec, false) {
-					return true
+				if s.qoderQueueYield(conn, modelInfo, sig.RetryAfterSec, false, sig.PlanRefusal()) {
+					return true, http.StatusServiceUnavailable, errBody
 				}
 				// A plan refusal on the only (or first-picked) account is not
 				// congestion: say so immediately instead of holding the budget.
 				if sig.PlanRefusal() {
 					emitPlanRefusal(sig)
-					return false
+					return false, 0, nil
 				}
 				if attempt >= qoderMaxQueueAttempts-1 || queueWaited >= qoderQueueWaitBudget {
 					break
@@ -447,7 +454,7 @@ func (s *Server) handleQoderChat(w http.ResponseWriter, r *http.Request, req Cha
 						abortStatus, abortReason = 499, "client canceled after "+queueWaited.Round(time.Second).String()+" of qoder queue waiting"
 					}
 					s.saveAbandonedRequestDetail(r, req, modelInfo, conn.ID, endpoint, start, abortStatus, abortReason)
-					return false
+					return false, 0, nil
 				}
 				continue
 			}
@@ -462,60 +469,21 @@ func (s *Server) handleQoderChat(w http.ResponseWriter, r *http.Request, req Cha
 				)
 				errDetail += fmt.Sprintf(" (encoded body %d bytes exceeds ~256 KiB Qoder HTTP COSY limit)", lastEncodedBytes)
 			}
-			provider.ApplyErrorState(conn, res.StatusCode, string(errBody))
-			if s.DB != nil {
-				s.DB.UpdateConnectionHealth(conn.ID, conn.Data)
-			}
-			latencyMs := int(time.Since(start).Milliseconds())
-			if latencyMs < 0 {
-				latencyMs = 0
-			}
-			statusStr := fmt.Sprintf("%d", res.StatusCode)
-			rdID := fmt.Sprintf("%d-%s", nextRequestDetailStamp(), modelInfo.Model)
-			rdData := map[string]any{
-				"id":           rdID,
-				"timestamp":    time.Now().UTC().Format(time.RFC3339),
-				"provider":     modelInfo.Provider,
-				"model":        modelInfo.Model,
-				"connectionId": conn.ID,
-				"status":       statusStr,
-				"latencyMs":    latencyMs,
-				"endpoint":     endpoint,
-				"client":       detectClientAgent(r),
-				"error":        errDetail,
-				"turns":        countTurns(req.Messages),
-				"input":        extractPromptSummary(req.Messages),
-			}
-			rdBytes, _ := json.Marshal(rdData)
-			if s.DB != nil {
-				_ = s.DB.SaveRequestDetail(&db.RequestDetail{
-					ID:           rdID,
-					Timestamp:    rdData["timestamp"].(string),
-					Provider:     modelInfo.Provider,
-					Model:        modelInfo.Model,
-					ConnectionID: conn.ID,
-					Status:       statusStr,
-					Data:         string(rdBytes),
-				})
-			}
-			if s.Metrics != nil {
-				s.Metrics.ObserveRequest(modelInfo.Provider, modelInfo.Model, endpoint, res.StatusCode, time.Since(start).Seconds(), nil)
-			}
-			s.publishRequestEvent(r, RequestEvent{Type: "request", Provider: modelInfo.Provider, Model: modelInfo.Model, Status: statusStr, Endpoint: endpoint, LatencyMs: int64(latencyMs)})
+			s.persistQoderFailure(r, modelInfo.Provider, modelInfo.Model, conn, endpoint, start, res.StatusCode, string(errBody), errDetail, extractPromptSummary(req.Messages), countTurns(req.Messages))
 
 			if headersCommitted {
 				fmt.Fprintf(w, "event: error\ndata: %s\n\n", string(errBody))
 				flusher.Flush()
-				return false
+				return false, 0, nil
 			}
 			// Account-scoped failure: another account may still serve this.
 			if provider.CheckFallbackError(res.StatusCode, string(errBody), conn.Data.BackoffLevel).ShouldFallback {
-				return true
+				return true, res.StatusCode, errBody
 			}
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(res.StatusCode)
 			w.Write(errBody)
-			return false
+			return false, 0, nil
 		}
 
 		// Status is 200: peek the first data frame to detect an in-stream
@@ -529,7 +497,7 @@ func (s *Server) handleQoderChat(w http.ResponseWriter, r *http.Request, req Cha
 		for {
 			if r.Context().Err() != nil {
 				res.Body.Close()
-				return false
+				return false, 0, nil
 			}
 			line, readErr := peekReader.ReadString('\n')
 			peeked.WriteString(line)
@@ -556,15 +524,15 @@ func (s *Server) handleQoderChat(w http.ResponseWriter, r *http.Request, req Cha
 				// Same hand-off as the non-streaming path, but only while nothing has
 				// been written to the client yet: after the 200 event-stream headers the
 				// request belongs to this account.
-				if s.qoderQueueYield(conn, modelInfo, sig.RetryAfterSec, headersCommitted) {
-					return true
+				if s.qoderQueueYield(conn, modelInfo, sig.RetryAfterSec, headersCommitted, sig.PlanRefusal()) {
+					return true, http.StatusServiceUnavailable, []byte(rawLine)
 				}
 				// No sibling, or the stream is already committed: a plan refusal still
 				// must not consume the wait budget. With committed headers the only
 				// honest answer left is the terminal SSE error event.
 				if sig.PlanRefusal() {
 					emitPlanRefusal(sig)
-					return false
+					return false, 0, nil
 				}
 				if attempt >= qoderMaxQueueAttempts-1 || queueWaited >= qoderQueueWaitBudget {
 					break
@@ -580,7 +548,7 @@ func (s *Server) handleQoderChat(w http.ResponseWriter, r *http.Request, req Cha
 						abortStatus, abortReason = 499, "client canceled after "+queueWaited.Round(time.Second).String()+" of qoder queue waiting"
 					}
 					s.saveAbandonedRequestDetail(r, req, modelInfo, conn.ID, endpoint, start, abortStatus, abortReason)
-					return false
+					return false, 0, nil
 				}
 				continue
 			}
@@ -611,17 +579,12 @@ func (s *Server) handleQoderChat(w http.ResponseWriter, r *http.Request, req Cha
 			fmt.Fprintf(w, "event: error\ndata: {\"error\":{\"message\":%q,\"type\":\"qoder_queue_timeout\",\"code\":503}}\n\n", msg)
 			flusher.Flush()
 			s.saveAbandonedRequestDetail(r, req, modelInfo, conn.ID, endpoint, start, 503, msg)
-			return false
+			return false, 0, nil
 		}
 		// Queued out on this account; another account may have capacity.
-		return true
+		return true, http.StatusServiceUnavailable, []byte(msg)
 	}
 	defer resp.Body.Close()
-
-	provider.ResetAccountState(conn)
-	if s.DB != nil {
-		s.DB.UpdateConnectionHealth(conn.ID, conn.Data)
-	}
 
 	apiKeyID, apiKeyName := extractRequestAPIKeyIdentity(r)
 	uc := &usageContext{
@@ -643,18 +606,16 @@ func (s *Server) handleQoderChat(w http.ResponseWriter, r *http.Request, req Cha
 	// 非流式请求（OpenAI 契约 stream 默认 false）：上游只有 SSE，
 	// 在网关侧聚合 chunks 后拼成标准 chat.completion JSON 返回。
 	if !req.Stream {
-		s.proxyQoderNonStreaming(w, r, resp, qoderKey, uc, conn)
-		return false
+		return s.proxyQoderNonStreaming(w, r, resp, qoderKey, uc, conn)
 	}
 
 	// Stream with envelope unwrapping
-	s.proxyQoderStreaming(w, r, resp, qoderKey, uc, conn)
-	return false
+	return s.proxyQoderStreaming(w, r, resp, qoderKey, uc, conn)
 }
 
 // proxyQoderNonStreaming aggregates the upstream SSE envelope into a single
 // OpenAI chat.completion JSON object for stream=false clients.
-func (s *Server) proxyQoderNonStreaming(w http.ResponseWriter, r *http.Request, resp *http.Response, model string, uc *usageContext, conn *model.ProviderConnection) {
+func (s *Server) proxyQoderNonStreaming(w http.ResponseWriter, r *http.Request, resp *http.Response, model string, uc *usageContext, conn *model.ProviderConnection) (bool, int, []byte) {
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 0, 64*1024), maxSSELineBytes)
 
@@ -671,7 +632,11 @@ func (s *Server) proxyQoderNonStreaming(w http.ResponseWriter, r *http.Request, 
 	choices := make(map[int]*choiceState)
 	id, created := "", int64(0)
 	complete := false
+	skipUsage := false
 	defer func() {
+		if skipUsage {
+			return
+		}
 		if uc != nil {
 			if choice := choices[0]; choice != nil {
 				uc.Response = choice.content.String()
@@ -683,18 +648,26 @@ func (s *Server) proxyQoderNonStreaming(w http.ResponseWriter, r *http.Request, 
 		s.recordUsage(uc, lastUsage)
 	}()
 
+	failOrRetry := func(rawErr string) (bool, int, []byte) {
+		if ok, st, body := s.tryQoderPreHeaderFailover(r, uc, conn, rawErr); ok {
+			skipUsage = true
+			return true, st, body
+		}
+		s.writeQoderFailure(w, conn, uc, rawErr, false)
+		return false, 0, nil
+	}
+
 	for scanner.Scan() {
 		if r.Context().Err() != nil {
 			if uc != nil {
 				uc.Status = 499
 			}
-			return
+			return false, 0, nil
 		}
 		data, done := provider.UnwrapQoderSSELine(scanner.Text(), "qoder/"+model)
 		if done {
 			if data != "" {
-				s.writeQoderFailure(w, conn, uc, data, false)
-				return
+				return failOrRetry(data)
 			}
 			complete = true
 			break
@@ -707,8 +680,7 @@ func (s *Server) proxyQoderNonStreaming(w http.ResponseWriter, r *http.Request, 
 		}
 		var chunk chatStreamChunk
 		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
-			s.writeQoderFailure(w, conn, uc, "invalid qoder SSE chunk", false)
-			return
+			return failOrRetry("invalid qoder SSE chunk")
 		}
 		if chunk.ID != "" {
 			id = chunk.ID
@@ -748,16 +720,16 @@ func (s *Server) proxyQoderNonStreaming(w http.ResponseWriter, r *http.Request, 
 		if uc != nil {
 			uc.Status = 499
 		}
-		return
+		return false, 0, nil
 	}
 	if !complete {
 		message := "qoder stream ended before completion"
 		if err := scanner.Err(); err != nil {
 			message = "failed to read qoder stream: " + err.Error()
 		}
-		s.writeQoderFailure(w, conn, uc, message, false)
-		return
+		return failOrRetry(message)
 	}
+	s.markQoderAccountHealthy(conn)
 	if id == "" {
 		id = "chatcmpl-qoder-" + generateID()[:12]
 	}
@@ -792,11 +764,12 @@ func (s *Server) proxyQoderNonStreaming(w http.ResponseWriter, r *http.Request, 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	json.NewEncoder(w).Encode(respBody)
+	return false, 0, nil
 }
 
 // proxyQoderStreaming unwraps Qoder's {statusCodeValue, body} SSE envelope
 // into plain OpenAI SSE chunks.
-func (s *Server) proxyQoderStreaming(w http.ResponseWriter, r *http.Request, resp *http.Response, model string, uc *usageContext, conn *model.ProviderConnection) {
+func (s *Server) proxyQoderStreaming(w http.ResponseWriter, r *http.Request, resp *http.Response, model string, uc *usageContext, conn *model.ProviderConnection) (bool, int, []byte) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		if uc != nil {
@@ -804,7 +777,7 @@ func (s *Server) proxyQoderStreaming(w http.ResponseWriter, r *http.Request, res
 		}
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "streaming unsupported"})
 		s.recordUsage(uc, usage.Usage{})
-		return
+		return false, 0, nil
 	}
 
 	ctx := r.Context()
@@ -817,7 +790,11 @@ func (s *Server) proxyQoderStreaming(w http.ResponseWriter, r *http.Request, res
 		lastUsage   usage.Usage
 		respBuilder strings.Builder
 	)
+	skipUsage := false
 	defer func() {
+		if skipUsage {
+			return
+		}
 		if uc != nil {
 			uc.Response = respBuilder.String()
 		}
@@ -835,7 +812,7 @@ func (s *Server) proxyQoderStreaming(w http.ResponseWriter, r *http.Request, res
 			if uc != nil {
 				uc.Status = 499
 			}
-			return
+			return false, 0, nil
 		}
 		text := scanner.Text()
 		data, done := provider.UnwrapQoderSSELine(text, "qoder/"+model)
@@ -848,22 +825,31 @@ func (s *Server) proxyQoderStreaming(w http.ResponseWriter, r *http.Request, res
 		break
 	}
 
+	failOrRetryPreHeader := func(rawErr string) (bool, int, []byte) {
+		if w.Header().Get("Content-Type") == "" {
+			if ok, st, body := s.tryQoderPreHeaderFailover(r, uc, conn, rawErr); ok {
+				skipUsage = true
+				return true, st, body
+			}
+		}
+		s.writeQoderFailure(w, conn, uc, rawErr, true)
+		return false, 0, nil
+	}
+
 	if !hasFirst {
 		if scanErr := scanner.Err(); scanErr != nil {
-			s.writeQoderFailure(w, conn, uc, scanErr.Error(), true)
-		} else {
-			s.writeQoderFailure(w, conn, uc, "upstream closed without response", true)
+			return failOrRetryPreHeader(scanErr.Error())
 		}
-		return
+		return failOrRetryPreHeader("upstream closed without response")
 	}
 
-	// First-frame upstream error: return error response
+	// First-frame upstream error: fail over before committing headers when eligible
 	if firstDone && firstData != "" {
-		s.writeQoderFailure(w, conn, uc, firstData, true)
-		return
+		return failOrRetryPreHeader(firstData)
 	}
 
-	// Stream is healthy: commit HTTP 200 headers if not already committed during queue wait
+	// Stream is healthy: clear stale error state and commit HTTP 200 headers
+	s.markQoderAccountHealthy(conn)
 	if w.Header().Get("Content-Type") == "" {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("Cache-Control", "no-cache, no-transform")
@@ -875,7 +861,7 @@ func (s *Server) proxyQoderStreaming(w http.ResponseWriter, r *http.Request, res
 	if firstDone {
 		fmt.Fprintf(w, "data: [DONE]\n\n")
 		flusher.Flush()
-		return
+		return false, 0, nil
 	}
 
 	if firstData != "" {
@@ -885,7 +871,7 @@ func (s *Server) proxyQoderStreaming(w http.ResponseWriter, r *http.Request, res
 		var chunk chatStreamChunk
 		if err := json.Unmarshal([]byte(firstData), &chunk); err != nil {
 			s.writeQoderFailure(w, conn, uc, "invalid qoder SSE chunk", true)
-			return
+			return false, 0, nil
 		}
 		for _, choice := range chunk.Choices {
 			if respBuilder.Len() < 16384 {
@@ -900,7 +886,7 @@ func (s *Server) proxyQoderStreaming(w http.ResponseWriter, r *http.Request, res
 			if uc != nil {
 				uc.Status = 499
 			}
-			return
+			return false, 0, nil
 		}
 		flusher.Flush()
 	}
@@ -910,19 +896,19 @@ func (s *Server) proxyQoderStreaming(w http.ResponseWriter, r *http.Request, res
 			if uc != nil {
 				uc.Status = 499
 			}
-			return
+			return false, 0, nil
 		}
 
 		data, done := provider.UnwrapQoderSSELine(scanner.Text(), "qoder/"+model)
 		if done {
 			if data != "" {
 				s.writeQoderFailure(w, conn, uc, data, true)
-				return
+				return false, 0, nil
 			}
 			fmt.Fprintf(w, "data: [DONE]\n\n")
 			flusher.Flush()
 			// Qoder keeps the socket open after [DONE]; stop reading immediately.
-			return
+			return false, 0, nil
 		}
 		if data == "" {
 			continue
@@ -933,7 +919,7 @@ func (s *Server) proxyQoderStreaming(w http.ResponseWriter, r *http.Request, res
 		var chunk chatStreamChunk
 		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
 			s.writeQoderFailure(w, conn, uc, "invalid qoder SSE chunk", true)
-			return
+			return false, 0, nil
 		}
 		for _, choice := range chunk.Choices {
 			if respBuilder.Len() < 16384 {
@@ -949,7 +935,7 @@ func (s *Server) proxyQoderStreaming(w http.ResponseWriter, r *http.Request, res
 			if uc != nil {
 				uc.Status = 499
 			}
-			return
+			return false, 0, nil
 		}
 		flusher.Flush()
 	}
@@ -957,13 +943,120 @@ func (s *Server) proxyQoderStreaming(w http.ResponseWriter, r *http.Request, res
 		if uc != nil {
 			uc.Status = 499
 		}
-		return
+		return false, 0, nil
 	}
 	message := "qoder stream ended before completion"
 	if err := scanner.Err(); err != nil {
 		message = "failed to read qoder stream: " + err.Error()
 	}
 	s.writeQoderFailure(w, conn, uc, message, true)
+	return false, 0, nil
+}
+
+func (s *Server) markQoderAccountHealthy(conn *model.ProviderConnection) {
+	if conn == nil {
+		return
+	}
+	provider.ResetAccountState(conn)
+	if s.DB != nil {
+		_ = s.DB.UpdateConnectionHealth(conn.ID, conn.Data)
+	}
+}
+
+func normalizeQoderFailure(data string) (int, string) {
+	status := http.StatusBadGateway
+	var payload struct {
+		Error json.RawMessage `json:"error"`
+	}
+	if err := json.Unmarshal([]byte(data), &payload); err != nil || len(payload.Error) == 0 {
+		encoded, _ := json.Marshal(map[string]any{"error": map[string]any{
+			"message": data, "type": "upstream_error", "code": status,
+		}})
+		return status, string(encoded)
+	}
+	var upstream struct {
+		Code int `json:"code"`
+	}
+	if json.Unmarshal(payload.Error, &upstream) == nil && upstream.Code >= 400 && upstream.Code <= 599 {
+		status = upstream.Code
+	}
+	return status, data
+}
+
+func (s *Server) persistQoderFailure(r *http.Request, providerName, modelName string, conn *model.ProviderConnection, endpoint string, start time.Time, statusCode int, errText, errDetail, prompt string, turns int) {
+	if conn != nil {
+		provider.ApplyErrorState(conn, statusCode, errText)
+		if s.DB != nil {
+			_ = s.DB.UpdateConnectionHealth(conn.ID, conn.Data)
+		}
+	}
+	latencyMs := int(time.Since(start).Milliseconds())
+	if latencyMs < 0 {
+		latencyMs = 0
+	}
+	statusStr := fmt.Sprintf("%d", statusCode)
+	connID := ""
+	if conn != nil {
+		connID = conn.ID
+	}
+	rdID := fmt.Sprintf("%d-%s", nextRequestDetailStamp(), modelName)
+	rdData := map[string]any{
+		"id":           rdID,
+		"timestamp":    time.Now().UTC().Format(time.RFC3339),
+		"provider":     providerName,
+		"model":        modelName,
+		"connectionId": connID,
+		"status":       statusStr,
+		"latencyMs":    latencyMs,
+		"endpoint":     endpoint,
+		"client":       detectClientAgent(r),
+		"error":        errDetail,
+		"turns":        turns,
+		"input":        prompt,
+	}
+	rdBytes, _ := json.Marshal(rdData)
+	if s.DB != nil {
+		_ = s.DB.SaveRequestDetail(&db.RequestDetail{
+			ID:           rdID,
+			Timestamp:    rdData["timestamp"].(string),
+			Provider:     providerName,
+			Model:        modelName,
+			ConnectionID: connID,
+			Status:       statusStr,
+			Data:         string(rdBytes),
+		})
+	}
+	if s.Metrics != nil {
+		s.Metrics.ObserveRequest(providerName, modelName, endpoint, statusCode, time.Since(start).Seconds(), nil)
+	}
+	s.publishRequestEvent(r, RequestEvent{Type: "request", Provider: providerName, Model: modelName, Status: statusStr, Endpoint: endpoint, LatencyMs: int64(latencyMs)})
+}
+
+func (s *Server) tryQoderPreHeaderFailover(r *http.Request, uc *usageContext, conn *model.ProviderConnection, rawErr string) (bool, int, []byte) {
+	if conn == nil || r.Context().Err() != nil {
+		return false, 0, nil
+	}
+	status, normalized := normalizeQoderFailure(rawErr)
+	if !provider.CheckFallbackError(status, normalized, conn.Data.BackoffLevel).ShouldFallback {
+		return false, 0, nil
+	}
+	providerName, modelName, endpoint, start, prompt, turns := conn.Provider, "", "/v1/chat/completions", time.Now(), "", 0
+	if uc != nil {
+		if uc.Provider != "" {
+			providerName = uc.Provider
+		}
+		modelName = uc.Model
+		if uc.Endpoint != "" {
+			endpoint = uc.Endpoint
+		}
+		if !uc.StartedAt.IsZero() {
+			start = uc.StartedAt
+		}
+		prompt = uc.Prompt
+		turns = uc.Turns
+	}
+	s.persistQoderFailure(r, providerName, modelName, conn, endpoint, start, status, normalized, normalized, prompt, turns)
+	return true, status, []byte(normalized)
 }
 
 // writeQoderFailure preserves upstream protocol errors, never completion text.
@@ -975,23 +1068,7 @@ func (s *Server) proxyQoderStreaming(w http.ResponseWriter, r *http.Request, res
 // classification here keeps cooldown/backoff and the panel's connection health
 // in sync with what the upstream actually reported.
 func (s *Server) writeQoderFailure(w http.ResponseWriter, conn *model.ProviderConnection, uc *usageContext, data string, stream bool) {
-	status := http.StatusBadGateway
-	var payload struct {
-		Error json.RawMessage `json:"error"`
-	}
-	if err := json.Unmarshal([]byte(data), &payload); err != nil || len(payload.Error) == 0 {
-		encoded, _ := json.Marshal(map[string]any{"error": map[string]any{
-			"message": data, "type": "upstream_error", "code": status,
-		}})
-		data = string(encoded)
-	} else {
-		var upstream struct {
-			Code int `json:"code"`
-		}
-		if json.Unmarshal(payload.Error, &upstream) == nil && upstream.Code >= 400 && upstream.Code <= 599 {
-			status = upstream.Code
-		}
-	}
+	status, data := normalizeQoderFailure(data)
 	if conn != nil {
 		provider.ApplyErrorState(conn, status, data)
 		if s.DB != nil {

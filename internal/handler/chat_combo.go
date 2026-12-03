@@ -126,11 +126,20 @@ func (s *Server) handleComboChat(w http.ResponseWriter, r *http.Request, req Cha
 			// the next account gets a chance before the combo moves on.
 			if provider.IsQoder(modelInfo.Provider) {
 				slog.Info("Combo delegating to Qoder executor", slog.String("model", modelInfo.Model))
-				if retryable := s.handleQoderChat(w, r, req, rawBody, modelInfo, conn, providerInfo); !retryable {
+				retryable, st, errBody := s.handleQoderChat(w, r, req, rawBody, modelInfo, conn, providerInfo)
+				if !retryable {
 					return
 				}
-				lastError = fmt.Sprintf("qoder account unavailable: %s", conn.ID)
-				lastStatus = 503
+				if st != 0 {
+					lastStatus = st
+				} else {
+					lastStatus = 503
+				}
+				if len(errBody) > 0 {
+					lastError = string(errBody)
+				} else {
+					lastError = fmt.Sprintf("qoder account unavailable: %s", conn.ID)
+				}
 				continue
 			}
 			if modelInfo.Provider == "antigravity" {

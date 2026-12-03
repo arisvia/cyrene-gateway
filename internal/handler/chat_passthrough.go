@@ -406,6 +406,12 @@ func (s *Server) tryNativeResponsesPassthrough(
 		cur = next
 	}
 
+	if pinned == nil && hasNonNativeActive {
+		// Native accounts exhausted (e.g. dual-auth OAuth quota spent while an
+		// OpenAI API-key sibling stays active); hand back to the Chat adapter.
+		w.Header().Del("X-Cyrene-Cache")
+		return false
+	}
 	if lastStatus == 0 {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
 			"error": fmt.Sprintf("no eligible accounts for provider: %s", modelInfo.Provider),
@@ -1076,6 +1082,10 @@ func (s *Server) tryNativeGeminiPassthrough(
 		cur = next
 	}
 
+	if pinned == nil && hasNonNativeActive {
+		w.Header().Del("X-Cyrene-Cache")
+		return false
+	}
 	if lastStatus == 0 {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
 			"error": fmt.Sprintf("no eligible accounts for provider: %s", modelInfo.Provider),

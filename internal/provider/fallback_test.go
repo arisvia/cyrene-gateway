@@ -508,4 +508,46 @@ func TestCheckFallbackErrorStructuredCodes(t *testing.T) {
 	if res := CheckFallbackError(429, `{"code":14003,"msg":"模型繁忙，请稍后重试"}`, 0); !res.IsModelSaturation {
 		t.Errorf("numeric code 14003 must classify as model saturation regardless of language: %+v", res)
 	}
+
+	// JSON array envelopes (Gemini/Vertex), nested stringified Qoder envelopes,
+	// and billing prose phrases must classify as CooldownQuota.
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{"gemini array envelope", 429, `[{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","message":"quota"}}]`},
+		{"credit balance too low", 400, `{"error":{"type":"invalid_request_error","message":"Your credit balance is too low to access the Anthropic API."}}`},
+		{"weekly limit", 429, `{"error":{"message":"You have reached your weekly limit"}}`},
+		{"quota_exceeded code", 429, `{"error":{"code":"quota_exceeded","message":"limit"}}`},
+		{"usage_limit_reached code", 429, `{"error":{"code":"usage_limit_reached","message":"limit"}}`},
+		{"billing_hard_limit_reached code", 429, `{"error":{"code":"billing_hard_limit_reached","message":"limit"}}`},
+		{"qoder pricingUrl", 403, `{"code":"112","pricingUrl":"https://qoder.ai/pricing"}`},
+		{"chinese quota exhausted", 403, `{"code":"110","message":"您的账号额度已用完，请充值"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res := CheckFallbackError(tc.status, tc.body, 0)
+			if !res.ShouldFallback || res.Cooldown != CooldownQuota {
+				t.Fatalf("%s: got fallback=%v cooldown=%v, want true/%v", tc.name, res.ShouldFallback, res.Cooldown, CooldownQuota)
+			}
+		})
+	}
+}
+
+func TestSelectCredentialByStrategy(t *testing.T) {
+	conns := stickyPool("strategy-pool")
+	// Affinity keeps the same session on one account.
+	pinned := SelectCredentialByStrategy(conns, "", nil, nil, "sess-1", RoutingStrategyAffinity)
+	for i := range 4 {
+		got := SelectCredentialByStrategy(conns, "", nil, nil, "sess-1", RoutingStrategyAffinity)
+		if got == nil || got.ID != pinned.ID {
+			t.Fatalf("affinity iteration %d left %s for %v", i, pinned.ID, got)
+		}
+	}
+	// Balanced ignores sessionKey and rotates per call across healthy accounts.
+	a := SelectCredentialByStrategy(conns, "", nil, nil, "sess-1", RoutingStrategyBalanced)
+	b := SelectCredentialByStrategy(conns, "", nil, nil, "sess-1", RoutingStrategyBalanced)
+	if a == nil || b == nil || a.ID == b.ID {
+		t.Fatalf("balanced routing must alternate per turn even with sessionKey, got %v then %v", a, b)
+	}
 }

@@ -212,39 +212,64 @@ func joinTextBlocks(v any) string {
 	return ""
 }
 
+func extractContentText(raw any) string {
+	switch c := raw.(type) {
+	case string:
+		return c
+	case []any:
+		var parts []string
+		for _, b := range c {
+			bMap, ok := b.(map[string]any)
+			if !ok {
+				continue
+			}
+			if text, ok := bMap["text"].(string); ok && text != "" {
+				parts = append(parts, text)
+			}
+		}
+		return strings.Join(parts, "\n")
+	}
+	return ""
+}
+
 // FirstUserText returns the text of the first user message, as a plain string
-// or concatenated text blocks (Anthropic content arrays). Used for upstream
-// conversation tagging (CodeBuddy X-Conversation-ID) and as part of the
-// content-fingerprint affinity fallback.
+// or concatenated text blocks (Anthropic content arrays or Responses input).
+// Used for upstream conversation tagging (CodeBuddy X-Conversation-ID) and as
+// part of the content-fingerprint affinity fallback.
 func FirstUserText(bodyMap map[string]any) string {
-	msgs, ok := bodyMap["messages"].([]any)
-	if !ok {
+	if msgs, ok := bodyMap["messages"].([]any); ok {
+		for _, m := range msgs {
+			msgMap, ok := m.(map[string]any)
+			if !ok {
+				continue
+			}
+			if role, _ := msgMap["role"].(string); role != "user" {
+				continue
+			}
+			if txt := extractContentText(msgMap["content"]); txt != "" {
+				return txt
+			}
+		}
 		return ""
 	}
-	for _, m := range msgs {
-		msgMap, ok := m.(map[string]any)
-		if !ok {
-			continue
-		}
-		if role, _ := msgMap["role"].(string); role != "user" {
-			continue
-		}
-		switch c := msgMap["content"].(type) {
-		case string:
-			if c != "" {
-				return c
+	switch inp := bodyMap["input"].(type) {
+	case string:
+		return inp
+	case []any:
+		for _, item := range inp {
+			itemMap, ok := item.(map[string]any)
+			if !ok {
+				continue
 			}
-		case []any:
-			var parts []string
-			for _, b := range c {
-				if bMap, ok := b.(map[string]any); ok {
-					if text, ok := bMap["text"].(string); ok && text != "" {
-						parts = append(parts, text)
-					}
+			role, _ := itemMap["role"].(string)
+			itemType, _ := itemMap["type"].(string)
+			if role == "user" || (role == "" && itemType == "input_text") {
+				if txt := extractContentText(itemMap["content"]); txt != "" {
+					return txt
 				}
-			}
-			if len(parts) > 0 {
-				return strings.Join(parts, "\n")
+				if txt, ok := itemMap["text"].(string); ok && txt != "" {
+					return txt
+				}
 			}
 		}
 	}

@@ -1083,3 +1083,114 @@ func TestQoderCNThinkingEndToEnd(t *testing.T) {
 		}
 	}
 }
+
+// TestQoderFirstFrame403BillingFailsOverToSibling: Qoder reports quota exhaustion
+// (code 110/112, statusCodeValue 403, or empty stream EOF) inside HTTP 200 SSE.
+// Before headers commit to the client, the exhausted account must be parked for
+// CooldownQuota and the request seamlessly retried on a healthy sibling.
+func TestQoderFirstFrame403BillingFailsOverToSibling(t *testing.T) {
+	srv, database := setupTestServer(t)
+
+	var badHits, okHits atomic.Int32
+	billingFrame := `data: {"statusCodeValue":200,"body":"{\"code\":\"110\",\"message\":\"quota insufficient\"}"}` + "\n\n"
+	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		badHits.Add(1)
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		io.WriteString(w, billingFrame)
+	}))
+	defer bad.Close()
+
+	okFrame := qoderTestFrame(`{"id":"chatcmpl-failover","choices":[{"index":0,"delta":{"role":"assistant","content":"served by backup"}}],"usage":{"prompt_tokens":3,"completion_tokens":4,"total_tokens":7}}`) + "data: [DONE]\n\n"
+	good := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		okHits.Add(1)
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		io.WriteString(w, okFrame)
+	}))
+	defer good.Close()
+
+	provider.SeedQoderCatalogForProviderTest("qoder-cn", "u-qbad", map[string]map[string]any{"qmodel_latest": {"name": "qmodel_latest", "max_output_tokens": 4096}})
+	provider.SeedQoderCatalogForProviderTest("qoder-cn", "u-qgood", map[string]map[string]any{"qmodel_latest": {"name": "qmodel_latest", "max_output_tokens": 4096}})
+
+	for _, c := range []*model.ProviderConnection{
+		{ID: "qbad", Provider: "qoder-cn", AuthType: "oauth", IsActive: true, Priority: 0,
+			Data: model.ConnectionData{AccessToken: "dt-bad", BaseURL: bad.URL, ProviderSpecificData: map[string]any{"userId": "u-qbad"}}},
+		{ID: "qgood", Provider: "qoder-cn", AuthType: "oauth", IsActive: true, Priority: 5,
+			Data: model.ConnectionData{AccessToken: "dt-good", BaseURL: good.URL, ProviderSpecificData: map[string]any{"userId": "u-qgood"}}},
+	} {
+		if err := database.CreateConnection(c); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, stream := range []bool{true, false} {
+		// Re-activate qbad so both streaming and non-streaming independently exercise failover.
+		stored, _ := database.GetConnection("qbad")
+		stored.Data.RateLimitedUntil = ""
+		_ = database.UpdateConnection(stored)
+
+		body := []byte(fmt.Sprintf(`{"model":"qoder-cn/qmodel_latest","stream":%t,"messages":[{"role":"user","content":"hi"}]}`, stream))
+		w := httptest.NewRecorder()
+		srv.Handler.ServeHTTP(w, newLocalRequest("POST", "/v1/chat/completions", bytes.NewReader(body)))
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "served by backup") {
+			t.Fatalf("stream=%t expected seamless failover 200, got %d: %s", stream, w.Code, w.Body.String())
+		}
+		after, _ := database.GetConnection("qbad")
+		if !provider.IsAccountUnavailable(after.Data.RateLimitedUntil) {
+			t.Fatalf("stream=%t exhausted account must be cooled down", stream)
+		}
+		until, err := time.Parse(time.RFC3339, after.Data.RateLimitedUntil)
+		if err != nil || time.Until(until) < 10*time.Minute {
+			t.Fatalf("stream=%t expected quota-class cooldown (>=10m), got %q (err=%v)", stream, after.Data.RateLimitedUntil, err)
+		}
+	}
+	if badHits.Load() != 2 || okHits.Load() != 2 {
+		t.Fatalf("expected 2 bad + 2 ok hits, got %d + %d", badHits.Load(), okHits.Load())
+	}
+}
+
+// TestQoderPlanRefusalLowRetrySecYieldsToSibling: plan-tier refusals (serviceAvailable=false)
+// must yield to healthy siblings even when retryAfterSeconds < qoderQueueYieldAfterSec (15s).
+func TestQoderPlanRefusalLowRetrySecYieldsToSibling(t *testing.T) {
+	srv, database := setupTestServer(t)
+
+	refuser := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		io.WriteString(w, qoderPlanRefusalMessage(t, 3))
+	}))
+	defer refuser.Close()
+
+	okFrame := qoderTestFrame(`{"id":"chatcmpl-plan","choices":[{"index":0,"delta":{"role":"assistant","content":"healthy plan"}}],"usage":{"prompt_tokens":3,"completion_tokens":3,"total_tokens":6}}`) + "data: [DONE]\n\n"
+	idle := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		io.WriteString(w, okFrame)
+	}))
+	defer idle.Close()
+
+	provider.SeedQoderCatalogForTest("u-plan-refuse", map[string]map[string]any{"dfmodel": {"name": "dfmodel", "max_output_tokens": 4096}})
+	provider.SeedQoderCatalogForTest("u-plan-idle", map[string]map[string]any{"dfmodel": {"name": "dfmodel", "max_output_tokens": 4096}})
+	for _, c := range []*model.ProviderConnection{
+		{ID: "q-pref-low", Provider: "qoder", AuthType: "oauth", IsActive: true, Priority: 1,
+			Data: model.ConnectionData{AccessToken: "dt-1", BaseURL: refuser.URL, ProviderSpecificData: map[string]any{"userId": "u-plan-refuse"}}},
+		{ID: "q-pidle-low", Provider: "qoder", AuthType: "oauth", IsActive: true, Priority: 5,
+			Data: model.ConnectionData{AccessToken: "dt-2", BaseURL: idle.URL, ProviderSpecificData: map[string]any{"userId": "u-plan-idle"}}},
+	} {
+		if err := database.CreateConnection(c); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	body := []byte(`{"model":"qoder/dfmodel","stream":true,"messages":[{"role":"user","content":"hi"}]}`)
+	w := httptest.NewRecorder()
+	srv.Handler.ServeHTTP(w, newLocalRequest("POST", "/v1/chat/completions", bytes.NewReader(body)))
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "healthy plan") {
+		t.Fatalf("expected low-retrySec plan refusal to yield to sibling, got %d: %s", w.Code, w.Body.String())
+	}
+	stored, _ := database.GetConnection("q-pref-low")
+	if !provider.IsModelLockActive(stored, "dfmodel") {
+		t.Error("expected plan-refused account to be model-locked")
+	}
+}

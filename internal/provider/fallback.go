@@ -74,6 +74,10 @@ var ErrorRules = []ErrorRule{
 	{Code: "ratelimitexceeded", CooldownMs: CooldownQuota},
 	{Code: "rate_limit_exceeded", CooldownMs: CooldownQuota},
 	{Code: "insufficient_quota", CooldownMs: CooldownQuota},
+	{Code: "quota_exceeded", CooldownMs: CooldownQuota},
+	{Code: "usage_limit_reached", CooldownMs: CooldownQuota},
+	{Code: "billing_hard_limit_reached", CooldownMs: CooldownQuota},
+	{Code: "exceeded_current_quota_error", CooldownMs: CooldownQuota},
 	// Anthropic's stream/error type for a saturated region: a real throttle, so it
 	// backs off rather than parks.
 	{Code: "overloaded_error", Backoff: true},
@@ -102,11 +106,24 @@ var ErrorRules = []ErrorRule{
 	{Text: "ratelimitexceeded", CooldownMs: CooldownQuota},
 	{Text: "rate_limit_exceeded", CooldownMs: CooldownQuota},
 	{Text: "quota exceeded", CooldownMs: CooldownQuota},
+	{Text: "insufficient quota", CooldownMs: CooldownQuota},
 	{Text: "usage limit", CooldownMs: CooldownQuota},
 	{Text: "insufficient credit", CooldownMs: CooldownQuota},
 	{Text: "insufficient balance", CooldownMs: CooldownQuota},
+	{Text: "credit balance", CooldownMs: CooldownQuota},
+	{Text: "out of credits", CooldownMs: CooldownQuota},
+	{Text: "exceeded quota", CooldownMs: CooldownQuota},
 	{Text: "daily limit", CooldownMs: CooldownQuota},
+	{Text: "weekly limit", CooldownMs: CooldownQuota},
 	{Text: "5-hour limit", CooldownMs: CooldownQuota},
+	{Text: "plan limit", CooldownMs: CooldownQuota},
+	{Text: "pricingurl", CooldownMs: CooldownQuota},
+	{Text: "arrears", CooldownMs: CooldownQuota},
+	{Text: "额度不足", CooldownMs: CooldownQuota},
+	{Text: "额度已用完", CooldownMs: CooldownQuota},
+	{Text: "配额不足", CooldownMs: CooldownQuota},
+	{Text: "配额已用完", CooldownMs: CooldownQuota},
+	{Text: "余额不足", CooldownMs: CooldownQuota},
 
 	{Text: "rate limit", Backoff: true},
 	{Text: "too many requests", Backoff: true},
@@ -142,43 +159,75 @@ func GetQuotaCooldown(backoffLevel int) time.Duration {
 	return cooldown
 }
 
+type upstreamErrorEnvelope struct {
+	Type    string          `json:"type"`
+	Status  string          `json:"status"`
+	Code    json.RawMessage `json:"code"`
+	Message string          `json:"message"`
+	Error   *struct {
+		Type    string          `json:"type"`
+		Status  string          `json:"status"`
+		Code    json.RawMessage `json:"code"`
+		Message string          `json:"message"`
+	} `json:"error"`
+}
+
+func collectEnvelopeSignals(env upstreamErrorEnvelope, signals map[string]bool) {
+	add := func(s string) {
+		if s = strings.Trim(strings.TrimSpace(s), `"`); s != "" {
+			signals[strings.ToLower(s)] = true
+		}
+	}
+	add(env.Type)
+	add(env.Status)
+	add(string(env.Code))
+	if env.Error != nil {
+		add(env.Error.Type)
+		add(env.Error.Status)
+		add(string(env.Error.Code))
+	}
+	// Some upstreams (e.g. Qoder) embed JSON error objects inside stringified message fields.
+	for _, msg := range []string{env.Message, func() string {
+		if env.Error != nil {
+			return env.Error.Message
+		}
+		return ""
+	}()} {
+		if trimmed := strings.TrimSpace(msg); strings.HasPrefix(trimmed, "{") {
+			var nested upstreamErrorEnvelope
+			if json.Unmarshal([]byte(trimmed), &nested) == nil {
+				collectEnvelopeSignals(nested, signals)
+			}
+		}
+	}
+}
+
 // upstreamErrorSignals collects the machine-readable identifiers an upstream put in
 // its error body — gRPC status enums (RESOURCE_EXHAUSTED), Google's camelCase
 // statuses (rateLimitExceeded), OpenAI/Anthropic error codes and types, and numeric
 // vendor codes such as CodeBuddy's 14003 — lowercased for exact comparison. A body
 // that is not JSON yields nothing and classification falls back to its prose rules.
 func upstreamErrorSignals(errorText string) map[string]bool {
-	if !strings.Contains(errorText, "{") {
-		return nil
-	}
-	var envelope struct {
-		Type   string          `json:"type"`
-		Status string          `json:"status"`
-		Code   json.RawMessage `json:"code"`
-		Error  *struct {
-			Type   string          `json:"type"`
-			Status string          `json:"status"`
-			Code   json.RawMessage `json:"code"`
-		} `json:"error"`
-	}
-	if err := json.Unmarshal([]byte(errorText), &envelope); err != nil {
+	trimmed := strings.TrimSpace(errorText)
+	if !strings.Contains(trimmed, "{") {
 		return nil
 	}
 	signals := map[string]bool{}
-	add := func(s string) {
-		// Numeric codes arrive bare, string codes quoted; both spell the identifier.
-		if s = strings.Trim(strings.TrimSpace(s), `"`); s != "" {
-			signals[strings.ToLower(s)] = true
+	if strings.HasPrefix(trimmed, "[") {
+		var envelopes []upstreamErrorEnvelope
+		if json.Unmarshal([]byte(trimmed), &envelopes) != nil {
+			return nil
 		}
+		for _, env := range envelopes {
+			collectEnvelopeSignals(env, signals)
+		}
+		return signals
 	}
-	add(envelope.Type)
-	add(envelope.Status)
-	add(string(envelope.Code))
-	if envelope.Error != nil {
-		add(envelope.Error.Type)
-		add(envelope.Error.Status)
-		add(string(envelope.Error.Code))
+	var envelope upstreamErrorEnvelope
+	if json.Unmarshal([]byte(trimmed), &envelope) != nil {
+		return nil
 	}
+	collectEnvelopeSignals(envelope, signals)
 	return signals
 }
 
@@ -486,6 +535,28 @@ func SelectCredentialSticky(conns []model.ProviderConnection, modelName string, 
 	chosen := pickFromPool(pool)
 	credentialAffinity.bind(key, chosen.ID, now)
 	return chosen
+}
+
+// Account routing strategies control whether multi-turn requests stick to one
+// account (warm KV cache) or rotate per request (even quota consumption).
+const (
+	RoutingStrategyAffinity = "affinity"
+	RoutingStrategyBalanced = "balanced"
+)
+
+// IsValidAccountRoutingStrategy reports whether strategy is empty (default)
+// or a recognized multi-account scheduling mode.
+func IsValidAccountRoutingStrategy(strategy string) bool {
+	return strategy == "" || strategy == RoutingStrategyAffinity || strategy == RoutingStrategyBalanced
+}
+
+// SelectCredentialByStrategy picks between session-sticky KV-cache affinity
+// and per-request balanced rotation based on the gateway's routing setting.
+func SelectCredentialByStrategy(conns []model.ProviderConnection, modelName string, excludeIDs map[string]bool, quotaFn QuotaChecker, sessionKey, strategy string) *model.ProviderConnection {
+	if strategy == RoutingStrategyBalanced || sessionKey == "" {
+		return SelectCredentialWithQuota(conns, modelName, excludeIDs, quotaFn)
+	}
+	return SelectCredentialSticky(conns, modelName, excludeIDs, quotaFn, sessionKey)
 }
 
 func isOAuthConnection(c *model.ProviderConnection) bool {

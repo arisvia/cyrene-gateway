@@ -610,12 +610,15 @@ func UnwrapQoderSSELine(line, _ string) (data string, done bool) {
 		return "", false
 	}
 
-	terminalError := func(status int, message string) (string, bool) {
+	terminalError := func(status int, errType, message string) (string, bool) {
+		if errType == "" {
+			errType = "upstream_error"
+		}
 		if len(message) > 200 {
 			message = message[:200]
 		}
 		data, _ := json.Marshal(map[string]any{"error": map[string]any{
-			"message": message, "type": "upstream_error", "code": status,
+			"message": message, "type": errType, "code": status,
 		}})
 		return string(data), true
 	}
@@ -624,7 +627,7 @@ func UnwrapQoderSSELine(line, _ string) (data string, done bool) {
 		StatusCodeValue int    `json:"statusCodeValue"`
 	}
 	if err := json.Unmarshal([]byte(payload), &envelope); err != nil {
-		return terminalError(http.StatusBadGateway, "invalid qoder SSE envelope")
+		return terminalError(http.StatusBadGateway, "", "invalid qoder SSE envelope")
 	}
 
 	statusVal := envelope.StatusCodeValue
@@ -643,7 +646,7 @@ func UnwrapQoderSSELine(line, _ string) (data string, done bool) {
 		if inner == "" {
 			inner = fmt.Sprintf("upstream status %d", statusVal)
 		}
-		return terminalError(statusVal, inner)
+		return terminalError(statusVal, "", inner)
 	}
 	if inner == "" {
 		return "", false
@@ -657,10 +660,10 @@ func UnwrapQoderSSELine(line, _ string) (data string, done bool) {
 	}
 	var chunk map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(inner), &chunk); err != nil || chunk == nil {
-		return terminalError(http.StatusBadGateway, "invalid qoder SSE chunk")
+		return terminalError(http.StatusBadGateway, "", "invalid qoder SSE chunk")
 	}
 	if isQoderBillingBlock(chunk) {
-		return terminalError(http.StatusForbidden, inner)
+		return terminalError(http.StatusForbidden, "insufficient_quota", inner)
 	}
 
 	// Strip embedded newlines so the SSE frame stays a single event.

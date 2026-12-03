@@ -562,7 +562,7 @@ func (s *Server) attemptSingleModelChat(
 ) (retryable bool, status int, errBody []byte) {
 	// --- Special protocol paths: Qoder (COSY) & Antigravity (Cloud Code) ---
 	if provider.IsQoder(modelInfo.Provider) {
-		return s.handleQoderChat(w, r, req, rawBody, modelInfo, conn, providerInfo), 0, nil
+		return s.handleQoderChat(w, r, req, rawBody, modelInfo, conn, providerInfo)
 	}
 	if modelInfo.Provider == "antigravity" {
 		return s.handleAntigravityChat(w, r, req, rawBody, modelInfo, conn, providerInfo), 0, nil
@@ -799,29 +799,32 @@ func (s *Server) attemptSingleModelChat(
 		Prompt:        extractPromptSummary(req.Messages),
 		Turns:         countTurns(req.Messages),
 	}
-	s.proxyResponse(w, r, resp, req.Stream, upstreamStream, targetFormat, modelInfo.Model, uc)
+	if retryable, status, errBody := s.proxyResponseWithConn(w, r, resp, req.Stream, upstreamStream, targetFormat, modelInfo.Model, uc, conn); retryable {
+		return true, status, errBody
+	}
 	return false, 0, nil
 }
 
 // proxyResponse handles streaming and non-streaming response proxying with format translation.
 func (s *Server) proxyResponse(w http.ResponseWriter, r *http.Request, resp *http.Response, clientStream, upstreamStream bool, format translator.Format, model string, uc *usageContext) {
+	_, _, _ = s.proxyResponseWithConn(w, r, resp, clientStream, upstreamStream, format, model, uc, nil)
+}
+
+func (s *Server) proxyResponseWithConn(w http.ResponseWriter, r *http.Request, resp *http.Response, clientStream, upstreamStream bool, format translator.Format, model string, uc *usageContext, conn *model.ProviderConnection) (bool, int, []byte) {
 	isSSE := strings.Contains(resp.Header.Get("Content-Type"), "text/event-stream")
 	if isSSE && !clientStream {
-		s.aggregateSSEToNonStreaming(w, r, resp, format, model, uc)
-		return
+		return s.aggregateSSEToNonStreamingWithConn(w, r, resp, format, model, uc, conn)
 	}
 	if !clientStream {
-		s.proxyNonStreaming(w, r, resp, format, model, uc)
-		return
+		return s.proxyNonStreamingWithConn(w, r, resp, format, model, uc, conn)
 	}
 	if !isSSE {
 		// The client asked for SSE but the upstream ignored stream=true. Parsing a
 		// plain JSON body as SSE would drop the answer and end with a bogus
 		// "stream ended before completion" error, so synthesize one chunk instead.
-		s.streamFromJSONResponse(w, r, resp, format, model, uc)
-		return
+		return s.streamFromJSONResponseWithConn(w, r, resp, format, model, uc, conn)
 	}
-	s.proxyStreaming(w, r, resp, format, model, uc)
+	return s.proxyStreamingWithConn(w, r, resp, format, model, uc, conn)
 }
 
 // extractUsageByFormat pulls token accounting out of an upstream body regardless
@@ -841,20 +844,39 @@ func extractUsageByFormat(format translator.Format, body []byte) usage.Usage {
 
 // streamFromJSONResponse converts a non-SSE upstream body into a single-chunk SSE
 // stream so a streaming client still receives the answer.
-func (s *Server) streamFromJSONResponse(w http.ResponseWriter, r *http.Request, resp *http.Response, format translator.Format, model string, uc *usageContext) {
+func (s *Server) streamFromJSONResponseWithConn(w http.ResponseWriter, r *http.Request, resp *http.Response, format translator.Format, model string, uc *usageContext, conn *model.ProviderConnection) (bool, int, []byte) {
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		s.recordReadFailure(r, uc, usage.Usage{})
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "failed to read upstream response"})
-		return
+		return false, 0, nil
 	}
 	if format != translator.FormatOpenAI {
 		translated, terr := translator.TranslateResponse(format, body, model)
 		if terr != nil {
 			writeJSON(w, http.StatusBadGateway, map[string]string{"error": "invalid upstream response: " + terr.Error()})
-			return
+			return false, 0, nil
 		}
 		body = translated
+	}
+
+	var full struct {
+		ID      string `json:"id"`
+		Created int64  `json:"created"`
+		Model   string `json:"model"`
+		Error   any    `json:"error"`
+		Choices []struct {
+			Index        int             `json:"index"`
+			Message      json.RawMessage `json:"message"`
+			FinishReason string          `json:"finish_reason"`
+		} `json:"choices"`
+		Usage json.RawMessage `json:"usage"`
+	}
+	unmarshalErr := json.Unmarshal(body, &full)
+	if unmarshalErr == nil && full.Error != nil {
+		if retry, st, eb := s.tryGenericPreHeaderFailover(conn, uc, mustJSON(map[string]any{"error": full.Error})); retry {
+			return true, st, eb
+		}
 	}
 
 	u := extractUsageByFormat(translator.FormatOpenAI, body)
@@ -869,31 +891,19 @@ func (s *Server) streamFromJSONResponse(w http.ResponseWriter, r *http.Request, 
 	w.Header().Set("X-Cyrene-Served-Model", model)
 	w.WriteHeader(http.StatusOK)
 
-	var full struct {
-		ID      string `json:"id"`
-		Created int64  `json:"created"`
-		Model   string `json:"model"`
-		Error   any    `json:"error"`
-		Choices []struct {
-			Index        int             `json:"index"`
-			Message      json.RawMessage `json:"message"`
-			FinishReason string          `json:"finish_reason"`
-		} `json:"choices"`
-		Usage json.RawMessage `json:"usage"`
-	}
-	if err := json.Unmarshal(body, &full); err != nil {
-		fmt.Fprintf(w, "data: {\"error\":{\"message\":%q}}\n\ndata: [DONE]\n\n", "invalid upstream response: "+err.Error())
+	if unmarshalErr != nil {
+		fmt.Fprintf(w, "data: {\"error\":{\"message\":%q}}\n\ndata: [DONE]\n\n", "invalid upstream response: "+unmarshalErr.Error())
 		if flusher != nil {
 			flusher.Flush()
 		}
-		return
+		return false, 0, nil
 	}
 	if full.Error != nil {
 		fmt.Fprintf(w, "data: {\"error\":%s}\n\ndata: [DONE]\n\n", mustJSON(full.Error))
 		if flusher != nil {
 			flusher.Flush()
 		}
-		return
+		return false, 0, nil
 	}
 
 	id := full.ID
@@ -947,6 +957,7 @@ func (s *Server) streamFromJSONResponse(w http.ResponseWriter, r *http.Request, 
 	if flusher != nil {
 		flusher.Flush()
 	}
+	return false, 0, nil
 }
 
 // extractOpenAIMessageText returns the assistant text of a non-streaming OpenAI
@@ -1008,7 +1019,52 @@ type chatStreamChunk struct {
 	} `json:"choices"`
 }
 
-func (s *Server) aggregateSSEToNonStreaming(w http.ResponseWriter, r *http.Request, resp *http.Response, format translator.Format, model string, uc *usageContext) {
+func (s *Server) tryGenericPreHeaderFailover(conn *model.ProviderConnection, uc *usageContext, errJSON []byte) (bool, int, []byte) {
+	if conn == nil {
+		return false, 0, nil
+	}
+	errStr := strings.TrimSpace(string(errJSON))
+	status := http.StatusBadGateway
+	var errCode struct {
+		Code  int `json:"code"`
+		Error *struct {
+			Code int `json:"code"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(errJSON, &errCode) == nil {
+		if errCode.Error != nil && errCode.Error.Code >= 400 && errCode.Error.Code <= 599 {
+			status = errCode.Error.Code
+		} else if errCode.Code >= 400 && errCode.Code <= 599 {
+			status = errCode.Code
+		}
+	}
+	if !provider.CheckFallbackError(status, errStr, conn.Data.BackoffLevel).ShouldFallback {
+		return false, 0, nil
+	}
+	provider.ApplyErrorState(conn, status, errStr)
+	if s.DB != nil {
+		_ = s.DB.UpdateConnectionHealth(conn.ID, conn.Data)
+		if uc != nil && uc.Endpoint != "" {
+			rdID := fmt.Sprintf("%d-%s", nextRequestDetailStamp(), uc.Model)
+			ts := time.Now().UTC().Format(time.RFC3339)
+			lat := max(int(time.Since(uc.StartedAt).Milliseconds()), 0)
+			st := fmt.Sprintf("%d", status)
+			b, _ := json.Marshal(map[string]any{
+				"id": rdID, "timestamp": ts, "provider": uc.Provider, "model": uc.Model,
+				"connectionId": conn.ID, "status": st, "latencyMs": lat,
+				"endpoint": uc.Endpoint, "client": uc.Client, "error": errStr,
+				"turns": uc.Turns, "input": uc.Prompt,
+			})
+			_ = s.DB.SaveRequestDetail(&db.RequestDetail{
+				ID: rdID, Timestamp: ts, Provider: uc.Provider, Model: uc.Model,
+				ConnectionID: conn.ID, Status: st, Data: string(b),
+			})
+		}
+	}
+	return true, status, errJSON
+}
+
+func (s *Server) aggregateSSEToNonStreamingWithConn(w http.ResponseWriter, r *http.Request, resp *http.Response, format translator.Format, model string, uc *usageContext, conn *model.ProviderConnection) (bool, int, []byte) {
 	stallReader := provider.NewStallTimeoutReader(resp.Body, provider.DefaultStreamStallTimeout)
 	defer stallReader.Close()
 	reader := provider.NewSSEReader(stallReader)
@@ -1041,19 +1097,22 @@ func (s *Server) aggregateSSEToNonStreaming(w http.ResponseWriter, r *http.Reque
 					}
 				}
 				s.recordUsage(uc, lastUsage)
-				return
+				return false, 0, nil
 			}
 			complete := len(choices) > 0
 			for _, choice := range choices {
 				complete = complete && choice.finishReason != ""
 			}
 			if !errors.Is(err, io.EOF) || !complete {
+				if retry, st, eb := s.tryGenericPreHeaderFailover(conn, uc, mustJSON(map[string]any{"error": map[string]any{"message": "upstream stream ended before completion", "type": "upstream_error"}})); retry {
+					return true, st, eb
+				}
 				if uc != nil {
 					uc.Status = http.StatusBadGateway
 				}
 				s.recordUsage(uc, lastUsage)
 				writeJSON(w, http.StatusBadGateway, map[string]string{"error": "upstream stream ended before completion"})
-				return
+				return false, 0, nil
 			}
 			break
 		}
@@ -1070,7 +1129,7 @@ func (s *Server) aggregateSSEToNonStreaming(w http.ResponseWriter, r *http.Reque
 			}
 			s.recordUsage(uc, lastUsage)
 			writeJSON(w, http.StatusBadGateway, map[string]string{"error": "invalid upstream stream: " + err.Error()})
-			return
+			return false, 0, nil
 		}
 		if len(chunkData) > 0 && string(chunkData) != "[DONE]" {
 			if !streamingPublished && uc != nil {
@@ -1084,9 +1143,12 @@ func (s *Server) aggregateSSEToNonStreaming(w http.ResponseWriter, r *http.Reque
 				}
 				s.recordUsage(uc, lastUsage)
 				writeJSON(w, http.StatusBadGateway, map[string]string{"error": "invalid upstream stream payload"})
-				return
+				return false, 0, nil
 			}
 			if len(chunk.Error) > 0 && string(chunk.Error) != "null" {
+				if retry, st, eb := s.tryGenericPreHeaderFailover(conn, uc, mustJSON(map[string]json.RawMessage{"error": chunk.Error})); retry {
+					return true, st, eb
+				}
 				// A 502 the client was handed must still show up in usage, or the
 				// failed request is invisible in stats and in the detail list.
 				if uc != nil {
@@ -1094,7 +1156,7 @@ func (s *Server) aggregateSSEToNonStreaming(w http.ResponseWriter, r *http.Reque
 				}
 				s.recordUsage(uc, lastUsage)
 				writeJSON(w, http.StatusBadGateway, map[string]json.RawMessage{"error": chunk.Error})
-				return
+				return false, 0, nil
 			}
 			if u := usage.ExtractFromSSELine(chunkData); u.TotalTokens > 0 {
 				lastUsage = u
@@ -1139,12 +1201,15 @@ func (s *Server) aggregateSSEToNonStreaming(w http.ResponseWriter, r *http.Reque
 	}
 
 	if len(choices) == 0 {
+		if retry, st, eb := s.tryGenericPreHeaderFailover(conn, uc, mustJSON(map[string]any{"error": map[string]any{"message": "upstream stream contained no choices", "type": "upstream_error"}})); retry {
+			return true, st, eb
+		}
 		if uc != nil {
 			uc.Status = http.StatusBadGateway
 		}
 		s.recordUsage(uc, lastUsage)
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "upstream stream contained no choices"})
-		return
+		return false, 0, nil
 	}
 	if chunkID == "" {
 		chunkID = fmt.Sprintf("chatcmpl-%d", time.Now().UnixNano())
@@ -1190,15 +1255,20 @@ func (s *Server) aggregateSSEToNonStreaming(w http.ResponseWriter, r *http.Reque
 	w.Header().Set("X-Cyrene-Served-Model", model)
 	w.WriteHeader(http.StatusOK)
 	_ = json.NewEncoder(w).Encode(respObj)
+	return false, 0, nil
 }
 
 // proxyNonStreaming reads the full response, translates if needed, and writes it.
 func (s *Server) proxyNonStreaming(w http.ResponseWriter, r *http.Request, resp *http.Response, format translator.Format, model string, uc *usageContext) {
+	_, _, _ = s.proxyNonStreamingWithConn(w, r, resp, format, model, uc, nil)
+}
+
+func (s *Server) proxyNonStreamingWithConn(w http.ResponseWriter, r *http.Request, resp *http.Response, format translator.Format, model string, uc *usageContext, conn *model.ProviderConnection) (bool, int, []byte) {
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		s.recordReadFailure(r, uc, usage.Usage{})
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "failed to read upstream response"})
-		return
+		return false, 0, nil
 	}
 	// Unwrap {success: true, data: {...}} envelope (Cline, ClinePass, proxy wrappers)
 	var env struct {
@@ -1216,7 +1286,7 @@ func (s *Server) proxyNonStreaming(w http.ResponseWriter, r *http.Request, resp 
 		if err != nil {
 			s.recordReadFailure(r, uc, u)
 			writeJSON(w, http.StatusBadGateway, map[string]string{"error": "invalid upstream response: " + err.Error()})
-			return
+			return false, 0, nil
 		}
 		body = translated
 	}
@@ -1224,9 +1294,12 @@ func (s *Server) proxyNonStreaming(w http.ResponseWriter, r *http.Request, resp 
 		Error json.RawMessage `json:"error"`
 	}
 	if err := json.Unmarshal(body, &protocolError); err == nil && len(protocolError.Error) > 0 && string(protocolError.Error) != "null" {
+		if retry, st, eb := s.tryGenericPreHeaderFailover(conn, uc, mustJSON(map[string]json.RawMessage{"error": protocolError.Error})); retry {
+			return true, st, eb
+		}
 		s.recordReadFailure(r, uc, u)
 		writeJSON(w, http.StatusBadGateway, map[string]json.RawMessage{"error": protocolError.Error})
-		return
+		return false, 0, nil
 	}
 	if text := extractOpenAIMessageText(body); text != "" {
 		uc.Response = text
@@ -1253,22 +1326,31 @@ func (s *Server) proxyNonStreaming(w http.ResponseWriter, r *http.Request, resp 
 	}
 	w.WriteHeader(resp.StatusCode)
 	w.Write(body)
+	return false, 0, nil
 }
 
-// proxyStreaming handles SSE streaming with disconnect awareness and [DONE] handling.
-func (s *Server) proxyStreaming(w http.ResponseWriter, r *http.Request, resp *http.Response, format translator.Format, model string, uc *usageContext) {
+// proxyStreamingWithConn handles SSE streaming, deferring 200 header commit until
+// the first non-error SSE event arrives so frame-1 quota/auth errors can fail over.
+func (s *Server) proxyStreamingWithConn(w http.ResponseWriter, r *http.Request, resp *http.Response, format translator.Format, model string, uc *usageContext, conn *model.ProviderConnection) (bool, int, []byte) {
 	flush := func() {
 		if flusher, ok := w.(http.Flusher); ok {
 			flusher.Flush()
 		}
 	}
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache, no-transform")
-	w.Header().Set("Connection", "keep-alive")
-	w.Header().Set("X-Accel-Buffering", "no")
-	w.Header().Set("X-Cyrene-Served-Model", model)
-	w.WriteHeader(http.StatusOK)
-	flush()
+	headersWritten := false
+	ensureHeaders := func() {
+		if headersWritten {
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Cache-Control", "no-cache, no-transform")
+		w.Header().Set("Connection", "keep-alive")
+		w.Header().Set("X-Accel-Buffering", "no")
+		w.Header().Set("X-Cyrene-Served-Model", model)
+		w.WriteHeader(http.StatusOK)
+		flush()
+		headersWritten = true
+	}
 	ctx := r.Context()
 	stallReader := provider.NewStallTimeoutReader(resp.Body, provider.DefaultStreamStallTimeout)
 	defer stallReader.Close()
@@ -1279,6 +1361,7 @@ func (s *Server) proxyStreaming(w http.ResponseWriter, r *http.Request, resp *ht
 	streamingPublished := false
 	finished := make(map[int]bool)
 	fail := func(message string) {
+		ensureHeaders()
 		errChunk, _ := json.Marshal(map[string]any{"error": map[string]any{
 			"message": message, "type": "upstream_error", "code": "upstream_error",
 		}})
@@ -1295,20 +1378,26 @@ func (s *Server) proxyStreaming(w http.ResponseWriter, r *http.Request, resp *ht
 					uc.Response = respBuilder.String()
 				}
 				s.recordUsage(uc, lastUsage)
-				return
+				return false, 0, nil
 			}
 			complete := len(finished) > 0
 			for _, done := range finished {
 				complete = complete && done
 			}
 			if !errors.Is(err, io.EOF) || !complete {
+				msg := "upstream stream ended before completion: " + err.Error()
+				if !headersWritten {
+					if retry, st, eb := s.tryGenericPreHeaderFailover(conn, uc, mustJSON(map[string]any{"error": map[string]any{"message": msg, "type": "upstream_error"}})); retry {
+						return true, st, eb
+					}
+				}
 				if uc != nil {
 					uc.Status = http.StatusBadGateway
 					uc.Response = respBuilder.String()
 				}
 				s.recordUsage(uc, lastUsage)
-				fail("upstream stream ended before completion: " + err.Error())
-				return
+				fail(msg)
+				return false, 0, nil
 			}
 			break
 		}
@@ -1326,7 +1415,7 @@ func (s *Server) proxyStreaming(w http.ResponseWriter, r *http.Request, resp *ht
 			}
 			s.recordUsage(uc, lastUsage)
 			fail("invalid upstream stream: " + err.Error())
-			return
+			return false, 0, nil
 		}
 		if len(chunkData) > 0 && string(chunkData) != "[DONE]" {
 			if !streamingPublished && uc != nil {
@@ -1341,8 +1430,32 @@ func (s *Server) proxyStreaming(w http.ResponseWriter, r *http.Request, resp *ht
 				}
 				s.recordUsage(uc, lastUsage)
 				fail("invalid upstream stream payload")
-				return
+				return false, 0, nil
 			}
+			if len(chunk.Error) > 0 && string(chunk.Error) != "null" {
+				if !headersWritten {
+					if retry, st, eb := s.tryGenericPreHeaderFailover(conn, uc, mustJSON(map[string]json.RawMessage{"error": chunk.Error})); retry {
+						return true, st, eb
+					}
+				}
+				ensureHeaders()
+				if format == translator.FormatOpenAI {
+					_, _ = w.Write(provider.FormatSSEEvent(*event))
+				} else {
+					_, _ = fmt.Fprintf(w, "data: %s\n\n", chunkData)
+				}
+				// The upstream failed in-band: same status and bookkeeping as the
+				// other upstream failures, so the row is not lost from usage.
+				if uc != nil {
+					uc.Status = http.StatusBadGateway
+					uc.Response = respBuilder.String()
+				}
+				s.recordUsage(uc, lastUsage)
+				fmt.Fprint(w, "data: [DONE]\n\n")
+				flush()
+				return false, 0, nil
+			}
+			ensureHeaders()
 			if u := usage.ExtractFromSSELine(chunkData); u.TotalTokens > 0 {
 				lastUsage = u
 			}
@@ -1368,19 +1481,7 @@ func (s *Server) proxyStreaming(w http.ResponseWriter, r *http.Request, resp *ht
 					uc.Response = respBuilder.String()
 				}
 				s.recordUsage(uc, lastUsage)
-				return
-			}
-			if len(chunk.Error) > 0 && string(chunk.Error) != "null" {
-				// The upstream failed in-band: same status and bookkeeping as the
-				// other upstream failures, so the row is not lost from usage.
-				if uc != nil {
-					uc.Status = http.StatusBadGateway
-					uc.Response = respBuilder.String()
-				}
-				s.recordUsage(uc, lastUsage)
-				fmt.Fprint(w, "data: [DONE]\n\n")
-				flush()
-				return
+				return false, 0, nil
 			}
 			flush()
 		}
@@ -1388,12 +1489,14 @@ func (s *Server) proxyStreaming(w http.ResponseWriter, r *http.Request, resp *ht
 			break
 		}
 	}
+	ensureHeaders()
 	if uc != nil {
 		uc.Response = respBuilder.String()
 	}
 	s.recordUsage(uc, lastUsage)
 	fmt.Fprint(w, "data: [DONE]\n\n")
 	flush()
+	return false, 0, nil
 }
 
 // extractRequestAPIKey extracts the caller credential for usage attribution.

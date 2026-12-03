@@ -353,3 +353,108 @@ func TestSingleModel_EmptyButFinalIsNotFailedOver(t *testing.T) {
 		t.Errorf("a final empty turn must not fan out, got %d hits", hits.Load())
 	}
 }
+
+func TestSingleModel_StreamingFirstFrameInBandErrorFailsOver(t *testing.T) {
+	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte("data: {\"error\":{\"message\":\"Your credit balance is too low\",\"type\":\"insufficient_quota\",\"code\":403}}\n\ndata: [DONE]\n\n"))
+	}))
+	defer bad.Close()
+	good := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte("data: {\"id\":\"1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"from sibling\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"))
+	}))
+	defer good.Close()
+
+	srv, database := setupTestServer(t)
+	database.CreateConnection(&model.ProviderConnection{
+		ID: "s-bad", Provider: "openai", AuthType: "api-key", IsActive: true, Priority: 0,
+		Data: model.ConnectionData{APIKey: "sk-1", BaseURL: bad.URL + "/chat/completions"},
+	})
+	database.CreateConnection(&model.ProviderConnection{
+		ID: "s-good", Provider: "openai", AuthType: "api-key", IsActive: true, Priority: 5,
+		Data: model.ConnectionData{APIKey: "sk-2", BaseURL: good.URL + "/chat/completions"},
+	})
+
+	req := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"openai/gpt-4o","stream":true,"messages":[{"role":"user","content":"hi"}]}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	srv.Handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "from sibling") {
+		t.Fatalf("expected streaming failover to sibling, got %d: %s", rec.Code, rec.Body.String())
+	}
+	stored, _ := database.GetConnection("s-bad")
+	if !provider.IsAccountUnavailable(stored.Data.RateLimitedUntil) {
+		t.Error("first-frame quota error account must be cooled down")
+	}
+}
+
+func TestAntigravityStreamingFirstFrameErrorFailsOver(t *testing.T) {
+	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte("data: {\"error\":{\"code\":429,\"status\":\"RESOURCE_EXHAUSTED\",\"message\":\"Quota exceeded\"}}\n\n"))
+	}))
+	defer bad.Close()
+	good := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte("data: {\"response\":{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"ag sibling ok\"}]},\"finishReason\":\"STOP\"}]}}\n\n"))
+	}))
+	defer good.Close()
+
+	srv, database := setupTestServer(t)
+	database.CreateConnection(&model.ProviderConnection{
+		ID: "ag-bad", Provider: "antigravity", AuthType: "oauth", IsActive: true, Priority: 0,
+		Data: model.ConnectionData{AccessToken: "t1", BaseURL: bad.URL},
+	})
+	database.CreateConnection(&model.ProviderConnection{
+		ID: "ag-good", Provider: "antigravity", AuthType: "oauth", IsActive: true, Priority: 5,
+		Data: model.ConnectionData{AccessToken: "t2", BaseURL: good.URL},
+	})
+
+	req := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"antigravity/gemini-2.5-flash","stream":true,"messages":[{"role":"user","content":"hi"}]}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	srv.Handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "ag sibling ok") {
+		t.Fatalf("expected antigravity first-frame error failover, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestResponsesDualAuthFallsBackFromExhaustedNativeOAuthToAPIKey(t *testing.T) {
+	oauthDead := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusTooManyRequests)
+		w.Write([]byte(`{"error":{"code":"insufficient_quota","message":"quota exhausted"}}`))
+	}))
+	defer oauthDead.Close()
+	apiLive := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"id":"chatcmpl-fallback","object":"chat.completion","model":"gpt-4o","choices":[{"index":0,"message":{"role":"assistant","content":"via api key fallback"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":4,"total_tokens":7}}`))
+	}))
+	defer apiLive.Close()
+
+	srv, database := setupTestServer(t)
+	database.CreateConnection(&model.ProviderConnection{
+		ID: "oa-oauth", Provider: "openai", AuthType: "oauth", IsActive: true, Priority: 0,
+		Data: model.ConnectionData{AccessToken: "oa-tok", BaseURL: oauthDead.URL},
+	})
+	database.CreateConnection(&model.ProviderConnection{
+		ID: "oa-key", Provider: "openai", AuthType: "api-key", IsActive: true, Priority: 5,
+		Data: model.ConnectionData{APIKey: "sk-live", BaseURL: apiLive.URL + "/chat/completions"},
+	})
+
+	req := httptest.NewRequest("POST", "/v1/responses", strings.NewReader(`{"model":"openai/gpt-4o","input":"hello"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	srv.Handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "via api key fallback") {
+		t.Fatalf("expected exhausted OAuth native account to fall back to API-key Chat path, got %d: %s", rec.Code, rec.Body.String())
+	}
+}

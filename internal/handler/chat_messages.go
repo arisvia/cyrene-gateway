@@ -261,6 +261,16 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	for i := range conns {
+		c := &conns[i]
+		if !c.IsActive || tried[c.ID] {
+			continue
+		}
+		if b, e := effectiveProviderTarget(providerInfo, c); e != "anthropic" && b != "" {
+			s.handleMessagesViaChat(w, r, reqBody, modelStr, stream, effortOverride)
+			return
+		}
+	}
 	if lastStatus == 0 {
 		setPoolRetryAfter(w, conns)
 		writeAnthropicError(w, http.StatusServiceUnavailable, fmt.Sprintf("no eligible accounts for provider: %s", modelInfo.Provider))

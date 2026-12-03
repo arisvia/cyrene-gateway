@@ -373,7 +373,9 @@ func (s *Server) handleAntigravityChat(
 			return true
 		}
 	} else {
-		s.proxyAntigravityStreaming(w, r, resp, modelInfo.Model, uc, conn)
+		if s.proxyAntigravityStreaming(w, r, resp, modelInfo.Model, uc, conn) {
+			return true
+		}
 	}
 	return false
 }
@@ -1001,7 +1003,7 @@ func hasNonNullField(obj json.RawMessage, key string) bool {
 	return ok && len(raw) > 0 && string(raw) != "null" && string(raw) != "{}"
 }
 
-func (s *Server) proxyAntigravityStreaming(w http.ResponseWriter, r *http.Request, resp *http.Response, model string, uc *usageContext, conn *model.ProviderConnection) {
+func (s *Server) proxyAntigravityStreaming(w http.ResponseWriter, r *http.Request, resp *http.Response, model string, uc *usageContext, conn *model.ProviderConnection) (retryable bool) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		if uc != nil {
@@ -1009,16 +1011,23 @@ func (s *Server) proxyAntigravityStreaming(w http.ResponseWriter, r *http.Reques
 		}
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "streaming unsupported"})
 		s.recordUsage(uc, usage.Usage{})
-		return
+		return false
 	}
 
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache, no-transform")
-	w.Header().Set("Connection", "keep-alive")
-	w.Header().Set("X-Accel-Buffering", "no")
-	w.Header().Set("X-Cyrene-Served-Model", model)
-	w.WriteHeader(http.StatusOK)
-	flusher.Flush()
+	headersWritten := false
+	ensureHeaders := func() {
+		if headersWritten {
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Cache-Control", "no-cache, no-transform")
+		w.Header().Set("Connection", "keep-alive")
+		w.Header().Set("X-Accel-Buffering", "no")
+		w.Header().Set("X-Cyrene-Served-Model", model)
+		w.WriteHeader(http.StatusOK)
+		flusher.Flush()
+		headersWritten = true
+	}
 
 	stallReader := provider.NewStallTimeoutReader(resp.Body, provider.DefaultStreamStallTimeout)
 	defer stallReader.Close()
@@ -1052,15 +1061,16 @@ func (s *Server) proxyAntigravityStreaming(w http.ResponseWriter, r *http.Reques
 				uc.Response = finalOutput
 			}
 			s.recordUsage(uc, lastUsage)
-			return
+			return false
 		default:
 		}
 		line := scanner.Bytes()
 		if isSSEComment(line) {
+			ensureHeaders()
 			if err := forwardSSEComment(w, flusher, line); err != nil {
 				s.markAntigravityClientGone(uc, &outBuilder, &reasoningBuilder)
 				s.recordUsage(uc, lastUsage)
-				return
+				return false
 			}
 			continue
 		}
@@ -1095,9 +1105,23 @@ func (s *Server) proxyAntigravityStreaming(w http.ResponseWriter, r *http.Reques
 				// would regress the account to a 30s transient park.
 				errMsg += " (" + payload.Error.Status + ")"
 			}
-			s.abortAntigravityStream(w, flusher, uc, conn, model, &outBuilder, &reasoningBuilder, lastUsage, errMsg, antigravityInBandStatus(payload.Error.Code, payload.Error.Status))
-			return
+			errStatus := antigravityInBandStatus(payload.Error.Code, payload.Error.Status)
+			if !headersWritten && conn != nil {
+				provider.ApplyErrorState(conn, errStatus, errMsg)
+				s.parkAntigravityQuota(conn, model, model, errStatus, errMsg)
+				if s.DB != nil {
+					_ = s.DB.UpdateConnectionHealth(conn.ID, conn.Data)
+				}
+				if provider.CheckFallbackError(errStatus, errMsg, conn.Data.BackoffLevel).ShouldFallback {
+					return true
+				}
+			}
+			ensureHeaders()
+			s.abortAntigravityStream(w, flusher, uc, conn, model, &outBuilder, &reasoningBuilder, lastUsage, errMsg, errStatus)
+			return false
 		}
+
+		ensureHeaders()
 
 		textChunk := ""
 		reasoningChunk := ""
@@ -1213,25 +1237,45 @@ func (s *Server) proxyAntigravityStreaming(w http.ResponseWriter, r *http.Reques
 		// Client hung up: book 499 and never cool the account for it.
 		s.markAntigravityClientGone(uc, &outBuilder, &reasoningBuilder)
 		s.recordUsage(uc, lastUsage)
-		return
+		return false
 	}
 
 	if scanErr := scanner.Err(); scanErr != nil && !sawDone && !sawFinish {
 		// Stalled mid-turn: without a terminal frame the client only sees the
 		// stream stop and cannot distinguish truncation from a clean end.
+		msg := fmt.Sprintf("antigravity stream interrupted: %v", scanErr)
+		if !headersWritten && conn != nil {
+			provider.ApplyErrorState(conn, http.StatusBadGateway, msg)
+			if s.DB != nil {
+				_ = s.DB.UpdateConnectionHealth(conn.ID, conn.Data)
+			}
+			return true
+		}
+		ensureHeaders()
 		s.abortAntigravityStream(w, flusher, uc, conn, model, &outBuilder, &reasoningBuilder, lastUsage,
-			fmt.Sprintf("antigravity stream interrupted: %v", scanErr), http.StatusBadGateway)
-		return
+			msg, http.StatusBadGateway)
+		return false
 	}
 	if !sawDone && !sawFinish && outBuilder.Len() == 0 && reasoningBuilder.Len() == 0 && toolCallSeq == 0 {
 		// Upstream closed after headers without a single delta and without
 		// [DONE]. A tool-only turn legitimately ends on EOF without
 		// finishReason, so emptiness — not the missing terminal frame — is
 		// the truncation signal here.
+		const emptyMsg = "antigravity stream produced no content before closing"
+		if !headersWritten && conn != nil {
+			provider.ApplyErrorState(conn, http.StatusBadGateway, emptyMsg)
+			if s.DB != nil {
+				_ = s.DB.UpdateConnectionHealth(conn.ID, conn.Data)
+			}
+			return true
+		}
+		ensureHeaders()
 		s.abortAntigravityStream(w, flusher, uc, conn, model, &outBuilder, &reasoningBuilder, lastUsage,
-			"antigravity stream produced no content before closing", http.StatusBadGateway)
-		return
+			emptyMsg, http.StatusBadGateway)
+		return false
 	}
+
+	ensureHeaders()
 
 	if toolCallSeq > 0 && !sawFinish {
 		endChunk, _ := json.Marshal(map[string]any{
@@ -1250,7 +1294,7 @@ func (s *Server) proxyAntigravityStreaming(w http.ResponseWriter, r *http.Reques
 		if _, writeErr := fmt.Fprintf(w, "data: %s\n\n", string(endChunk)); writeErr != nil {
 			s.markAntigravityClientGone(uc, &outBuilder, &reasoningBuilder)
 			s.recordUsage(uc, lastUsage)
-			return
+			return false
 		}
 		sawFinish = true
 	}
@@ -1263,14 +1307,14 @@ func (s *Server) proxyAntigravityStreaming(w http.ResponseWriter, r *http.Reques
 		if _, writeErr := fmt.Fprintf(w, "data: %s\n\n", chunk); writeErr != nil {
 			s.markAntigravityClientGone(uc, &outBuilder, &reasoningBuilder)
 			s.recordUsage(uc, lastUsage)
-			return
+			return false
 		}
 	}
 	// Send final [DONE]
 	if _, writeErr := fmt.Fprintf(w, "data: [DONE]\n\n"); writeErr != nil {
 		s.markAntigravityClientGone(uc, &outBuilder, &reasoningBuilder)
 		s.recordUsage(uc, lastUsage)
-		return
+		return false
 	}
 	flusher.Flush()
 
@@ -1282,6 +1326,7 @@ func (s *Server) proxyAntigravityStreaming(w http.ResponseWriter, r *http.Reques
 		uc.Response = finalOutput
 	}
 	s.recordUsage(uc, lastUsage)
+	return false
 }
 
 // markAntigravityClientGone books a client-cancelled stream as 499 without

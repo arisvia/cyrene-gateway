@@ -259,3 +259,31 @@ func TestAffinityEvictsWhenFull(t *testing.T) {
 		t.Fatal("least recently seen entry must have been evicted")
 	}
 }
+
+func TestSessionKeyFromContentFallbackSupportsResponsesInput(t *testing.T) {
+	parse := func(s string) map[string]any {
+		var m map[string]any
+		if err := json.Unmarshal([]byte(s), &m); err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	r1 := `{"instructions":"shared sys","input":[{"role":"user","content":[{"type":"input_text","text":"task one"}]}]}`
+	r1Next := `{"instructions":"shared sys","input":[{"role":"user","content":[{"type":"input_text","text":"task one"}]},{"role":"assistant","content":"ok"},{"role":"user","content":"step two"}]}`
+	r2 := `{"instructions":"shared sys","input":[{"role":"user","content":[{"type":"input_text","text":"task two"}]}]}`
+	rStr := `{"instructions":"shared sys","input":"plain string task"}`
+
+	k1 := SessionKeyFromContentFallback(parse(r1), "k:k1")
+	if !strings.HasPrefix(k1, "c:") {
+		t.Fatalf("expected c: key for /v1/responses input, got %q", k1)
+	}
+	if k1Next := SessionKeyFromContentFallback(parse(r1Next), "k:k1"); k1Next != k1 {
+		t.Fatalf("growing responses conversation must keep key: %q vs %q", k1, k1Next)
+	}
+	if k2 := SessionKeyFromContentFallback(parse(r2), "k:k1"); k2 == k1 {
+		t.Fatalf("distinct /v1/responses tasks with shared instructions must not collide onto %q", k1)
+	}
+	if kStr := SessionKeyFromContentFallback(parse(rStr), "k:k1"); kStr == k1 || !strings.HasPrefix(kStr, "c:") {
+		t.Fatalf("plain string input must fingerprint cleanly, got %q", kStr)
+	}
+}
