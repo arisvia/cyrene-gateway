@@ -13,11 +13,12 @@ var ErrNotFound = errors.New("not found")
 // Settings repository - single-row JSON blob store
 
 type Settings struct {
-	PasswordHash  string `json:"passwordHash,omitempty"`
-	ComboStrategy string `json:"comboStrategy,omitempty"`
-	RTKLevel      string `json:"rtkLevel,omitempty"`
-	CavemanLevel  string `json:"cavemanLevel,omitempty"`
-	PonytailLevel string `json:"ponytailLevel,omitempty"`
+	PasswordHash           string `json:"passwordHash,omitempty"`
+	ComboStrategy          string `json:"comboStrategy,omitempty"`
+	AccountRoutingStrategy string `json:"accountRoutingStrategy,omitempty"`
+	RTKLevel               string `json:"rtkLevel,omitempty"`
+	CavemanLevel           string `json:"cavemanLevel,omitempty"`
+	PonytailLevel          string `json:"ponytailLevel,omitempty"`
 	// TokenSaverExclude lists providers where caveman/ponytail breaks output (9router#2767).
 	TokenSaverExclude []string `json:"tokenSaverExclude,omitempty"`
 	// APIKeyRPM caps requests per API key per minute for /v1/* calls.
@@ -49,15 +50,16 @@ func cloneSettings(s *Settings) *Settings {
 
 func DefaultSettings() *Settings {
 	return &Settings{
-		RequireLogin:     false,
-		RequireAPIKey:    false,
-		ComboStrategy:    "fallback",
-		RTKLevel:         "aggressive",
-		CavemanLevel:     "lite",
-		PonytailLevel:    "lite",
-		LoopGuardEnabled: true,
-		ResponseCacheTTL: 3600,
-		AutoPromptCache:  false,
+		RequireLogin:           false,
+		RequireAPIKey:          false,
+		ComboStrategy:          "fallback",
+		AccountRoutingStrategy: "affinity",
+		RTKLevel:               "aggressive",
+		CavemanLevel:           "lite",
+		PonytailLevel:          "lite",
+		LoopGuardEnabled:       true,
+		ResponseCacheTTL:       3600,
+		AutoPromptCache:        false,
 	}
 }
 

@@ -238,6 +238,17 @@ export const zhCN = {
       pwUnset: '未初始化密码',
       pwHelpText: '密码长度至少 8 位，密码通过 Argon2id 散列存储，保障管理接口防护',
     },
+    routing: {
+      title: '多账号调度策略',
+      badgeAffinity: '省钱 · Cache 优先',
+      badgeBalanced: '均衡 · 轮询分摊',
+      strategyLabel: '同优先级账号偏好',
+      strategyHint: '控制同一提供商存在多个同优先级可用账号时的分配策略（额度耗尽或报错时均自动切换至健康账号）',
+      affinityLabel: 'Cache 命中 / 省钱优先',
+      balancedLabel: '额度均衡消耗',
+      affinityDesc: '开启会话亲和（30 分钟滑动窗口）：同一对话连续多轮固定路由至同一健康账号，保持上游 Prompt KV Cache 温热（最高可省 90% 输入额度），适合长上下文 Coding Agent。',
+      balancedDesc: '关闭会话亲和：请求在同优先级健康账号间按轮询均衡分发，避免单账号过早耗尽而其余账号闲置；临近重置期（48 小时内）的账号仍会优先消耗。',
+    },
     cache: {
       hitsAndMisses: "{hits} 命中 / {misses} 未中",
       directSavings: "直接节省消耗",

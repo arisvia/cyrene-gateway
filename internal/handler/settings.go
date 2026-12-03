@@ -8,6 +8,7 @@ import (
 
 	"github.com/arisvia/cyrene-gateway/internal/auth"
 	"github.com/arisvia/cyrene-gateway/internal/db"
+	"github.com/arisvia/cyrene-gateway/internal/provider"
 	"github.com/arisvia/cyrene-gateway/internal/rtk"
 )
 
@@ -21,6 +22,9 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 	sanitized := *settings
 	sanitized.HasPassword = settings.PasswordHash != ""
 	sanitized.PasswordHash = ""
+	if sanitized.AccountRoutingStrategy == "" {
+		sanitized.AccountRoutingStrategy = provider.RoutingStrategyAffinity
+	}
 	writeJSON(w, http.StatusOK, sanitized)
 }
 
@@ -55,6 +59,13 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	if !rtk.IsValidRTKLevel(settings.RTKLevel) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid rtkLevel: must be lossless, balanced, or aggressive"})
 		return
+	}
+	if !provider.IsValidAccountRoutingStrategy(settings.AccountRoutingStrategy) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid accountRoutingStrategy: must be affinity or balanced"})
+		return
+	}
+	if settings.AccountRoutingStrategy == "" {
+		settings.AccountRoutingStrategy = provider.RoutingStrategyAffinity
 	}
 	if err := s.DB.SaveSettings(&settings); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to save settings"})
@@ -110,6 +121,13 @@ func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 	if !rtk.IsValidRTKLevel(updated.RTKLevel) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid rtkLevel: must be lossless, balanced, or aggressive"})
 		return
+	}
+	if !provider.IsValidAccountRoutingStrategy(updated.AccountRoutingStrategy) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid accountRoutingStrategy: must be affinity or balanced"})
+		return
+	}
+	if updated.AccountRoutingStrategy == "" {
+		updated.AccountRoutingStrategy = provider.RoutingStrategyAffinity
 	}
 	if err := s.DB.SaveSettings(&updated); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to save settings"})

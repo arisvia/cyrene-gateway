@@ -247,3 +247,56 @@ func TestContentFallbackPinsIdlessConversations(t *testing.T) {
 		t.Fatalf("session header must override the content fingerprint, got %d vs %d", hits1, hits2)
 	}
 }
+
+func TestAccountRoutingPreferenceSettingAndBalancedRotation(t *testing.T) {
+	srv, database := setupTestServer(t)
+
+	var mu sync.Mutex
+	hits1, hits2 := 0, 0
+	mock1 := upstreamCounter(t, &hits1, &mu)
+	defer mock1.Close()
+	mock2 := upstreamCounter(t, &hits2, &mu)
+	defer mock2.Close()
+
+	for i, url := range []string{mock1.URL, mock2.URL} {
+		if err := database.CreateConnection(&model.ProviderConnection{
+			ID:       fmt.Sprintf("bal-conn-%d", i),
+			Provider: "openai",
+			AuthType: "api-key",
+			IsActive: true,
+			Data:     model.ConnectionData{APIKey: fmt.Sprintf("sk-bal-%d", i), BaseURL: url + "/v1"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Invalid strategy is rejected with 400.
+	badReq := newLocalRequest(http.MethodPatch, "/api/settings", strings.NewReader(`{"accountRoutingStrategy":"unknown"}`))
+	badW := httptest.NewRecorder()
+	srv.Handler.ServeHTTP(badW, badReq)
+	if badW.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid accountRoutingStrategy, got %d: %s", badW.Code, badW.Body.String())
+	}
+
+	// Switch to balanced quota consumption via PATCH /api/settings.
+	okReq := newLocalRequest(http.MethodPatch, "/api/settings", strings.NewReader(`{"accountRoutingStrategy":"balanced"}`))
+	okW := httptest.NewRecorder()
+	srv.Handler.ServeHTTP(okW, okReq)
+	if okW.Code != http.StatusOK {
+		t.Fatalf("expected 200 for balanced strategy, got %d: %s", okW.Code, okW.Body.String())
+	}
+
+	// Multiple turns with the same session key must rotate across both accounts in balanced mode.
+	for turn := range 4 {
+		body := fmt.Sprintf(`{"model":"openai/gpt-4o","prompt_cache_key":"same-sess-bal","messages":[{"role":"user","content":"turn %d"}]}`, turn)
+		req := newLocalRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
+		w := httptest.NewRecorder()
+		srv.Handler.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("turn %d status=%d body=%s", turn, w.Code, w.Body.String())
+		}
+	}
+	if hits1 != 2 || hits2 != 2 {
+		t.Fatalf("expected balanced 2+2 distribution even with same session key, got %d+%d", hits1, hits2)
+	}
+}

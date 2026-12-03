@@ -240,6 +240,17 @@ export const enUS: TranslationDict = {
       pwUnset: 'Password Unset',
       pwHelpText: 'Minimum 8 characters. Passwords are hashed with Argon2id to protect the admin panel',
     },
+    routing: {
+      title: 'Multi-Account Scheduling',
+      badgeAffinity: 'Cost-Saving · Cache First',
+      badgeBalanced: 'Balanced · Round Robin',
+      strategyLabel: 'Equal-Priority Routing Preference',
+      strategyHint: 'Control how requests spread across healthy equal-priority accounts of the same provider (automatic failover remains active in both modes)',
+      affinityLabel: 'Cache Hit / Cost-Saving',
+      balancedLabel: 'Balanced Quota',
+      affinityDesc: 'Session affinity enabled (30m sliding window): keeps multi-turn conversations pinned to one healthy account to preserve warm upstream prompt KV caches (saving up to 90% input tokens). Ideal for long coding agents.',
+      balancedDesc: 'Session affinity disabled: rotates requests evenly across healthy equal-priority accounts per turn so quotas drain evenly instead of exhausting one account first (48h expiring-quota priority still applies).',
+    },
     cache: {
       hitsAndMisses: "{hits} hits / {misses} misses",
       directSavings: "Direct token savings",

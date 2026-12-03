@@ -193,6 +193,9 @@ describe('Settings 页', () => {
 
     const text = document.body.textContent || ''
     expect(text).toContain('访问控制')
+    expect(text).toContain('多账号调度策略')
+    expect(text).toContain('Cache 命中 / 省钱优先')
+    expect(text).toContain('额度均衡消耗')
     expect(text).toContain('要求 API Key')
     expect(text).toContain('API Key 速率限制')
     expect(text).toContain('响应精确缓存')
@@ -390,5 +393,30 @@ describe('Settings 页', () => {
     const requireLoginToggle = document.body.querySelector('button[role="switch"][disabled]') as HTMLButtonElement
     expect(requireLoginToggle).toBeTruthy()
     expect(requireLoginToggle.disabled).toBe(true)
+  })
+
+  it('支持在多账号调度策略卡片切换均衡消耗模式并自动保存', async () => {
+    vi.mocked(api).mockImplementation((path: string) => {
+      if (path === '/api/settings') {
+        return Promise.resolve({
+          requireLogin: false, requireApiKey: false, accountRoutingStrategy: 'affinity',
+        })
+      }
+      return Promise.resolve(null)
+    })
+    vi.mocked(apiPatch).mockResolvedValue(null as never)
+    await useGatewayStore().loadSettings()
+    mount(Settings)
+    await tick()
+
+    expect(document.body.textContent).toContain('省钱 · Cache 优先')
+    const balancedBtn = Array.from(document.body.querySelectorAll('button')).find(
+      b => b.textContent?.includes('额度均衡消耗'),
+    ) as HTMLButtonElement | undefined
+    expect(balancedBtn).toBeTruthy()
+    balancedBtn!.click()
+    await tick()
+
+    expect(vi.mocked(apiPatch)).toHaveBeenCalledWith('/api/settings', { accountRoutingStrategy: 'balanced' })
   })
 })

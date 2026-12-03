@@ -6,7 +6,7 @@ import { useSystemOps } from '@/stores/systemOps'
 import SystemOpsPanel from '@/components/settings/SystemOps'
 import {
   Card, Badge, Button, Input, Select, Switch as UISwitch, TagInput, FormField, PageHeader, Segmented, StatusDot, TabTransition, Skeleton, AsyncState, modal,
-  IconLock, IconKey, IconZap, IconSparkles, IconInfo,
+  IconLock, IconKey, IconLayers, IconZap, IconSparkles, IconInfo,
   IconRotateCcw,
   useToast,
 } from 'cyrene-ui'
@@ -84,6 +84,8 @@ const Settings: Component = () => {
       window.scrollTo({ top: 0, behavior: 'smooth' })
     }
   }
+
+  const routingStrategy = () => store.settings().accountRoutingStrategy === 'balanced' ? 'balanced' : 'affinity'
 
   // Auto-save setting change directly via PATCH /api/settings
   const debounceTimers: Record<string, ReturnType<typeof setTimeout>> = {}
@@ -337,6 +339,37 @@ const Settings: Component = () => {
                 </Button>
               </div>
             </FormField>
+          </div>
+        </Card>
+
+        {/* 多账号调度策略卡片 */}
+        <Card class="p-5 space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-3 border-b border-subtle/50 pb-3">
+            <div class="flex flex-wrap items-center gap-2 min-w-0">
+              <IconLayers size={16} class="text-accent shrink-0" />
+              <h3 class="text-sm font-semibold">{t('settings.routing.title')}</h3>
+            </div>
+            <Badge tone={routingStrategy() === 'balanced' ? 'blue' : 'green'}>
+              {routingStrategy() === 'balanced' ? t('settings.routing.badgeBalanced') : t('settings.routing.badgeAffinity')}
+            </Badge>
+          </div>
+          <div class="p-4 rounded-xl bg-surface-inset space-y-3">
+            <FormField label={t('settings.routing.strategyLabel')} hint={t('settings.routing.strategyHint')}>
+              <div class="pt-1">
+                <Segmented
+                  value={routingStrategy()}
+                  onChange={v => void updateSetting({ accountRoutingStrategy: v })}
+                  options={[
+                    { value: 'affinity', label: t('settings.routing.affinityLabel') },
+                    { value: 'balanced', label: t('settings.routing.balancedLabel') },
+                  ]}
+                  size="sm"
+                />
+              </div>
+            </FormField>
+            <p class="text-xs leading-relaxed text-muted">
+              {routingStrategy() === 'balanced' ? t('settings.routing.balancedDesc') : t('settings.routing.affinityDesc')}
+            </p>
           </div>
         </Card>
 

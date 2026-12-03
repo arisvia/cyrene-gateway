@@ -208,11 +208,22 @@ func (s *Server) recordReadFailure(r *http.Request, uc *usageContext, u usage.Us
 	s.recordUsage(uc, u)
 }
 
+func (s *Server) accountRoutingStrategy() string {
+	if s == nil || s.DB == nil {
+		return provider.RoutingStrategyAffinity
+	}
+	settings, err := s.DB.GetSettings()
+	if err != nil || settings == nil || settings.AccountRoutingStrategy == "" {
+		return provider.RoutingStrategyAffinity
+	}
+	return settings.AccountRoutingStrategy
+}
+
 // selectAvailableConnection picks the best connection using priority, cooldown,
-// model locks, and quota. A non-empty sessionKey pins consecutive turns of one
-// conversation to the same account to keep upstream prompt KV caches warm.
+// model locks, quota, and the configured multi-account scheduling strategy
+// (session affinity for warm KV caches vs balanced round-robin quota spread).
 func (s *Server) selectAvailableConnection(conns []model.ProviderConnection, modelName string, excludeIDs map[string]bool, sessionKey string) *model.ProviderConnection {
-	return provider.SelectCredentialSticky(conns, modelName, excludeIDs, s.quotaChecker(), sessionKey)
+	return provider.SelectCredentialByStrategy(conns, modelName, excludeIDs, s.quotaChecker(), sessionKey, s.accountRoutingStrategy())
 }
 
 // requestSessionKey resolves the affinity key for a request. Layered priority:
