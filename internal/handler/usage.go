@@ -113,6 +113,8 @@ func (s *Server) handleUsageStats(w http.ResponseWriter, r *http.Request) {
 	totalCached := 0
 	totalFailed := 0
 	totalCost := 0.0
+	totalSubscriptionCost := 0.0
+	totalUnpriced := 0
 	byProvider := make(map[string]db.DayCounter)
 	byModel := make(map[string]db.DayCounter)
 
@@ -130,6 +132,8 @@ func (s *Server) handleUsageStats(w http.ResponseWriter, r *http.Request) {
 		totalCached += day.CachedTokens
 		totalFailed += day.Failed
 		totalCost += day.Cost
+		totalSubscriptionCost += day.SubscriptionCost
+		totalUnpriced += day.UnpricedRequests
 
 		for k, v := range day.ByProvider {
 			p := byProvider[k]
@@ -139,6 +143,8 @@ func (s *Server) handleUsageStats(w http.ResponseWriter, r *http.Request) {
 			p.CachedTokens += v.CachedTokens
 			p.Failed += v.Failed
 			p.Cost += v.Cost
+			p.SubscriptionCost += v.SubscriptionCost
+			p.UnpricedRequests += v.UnpricedRequests
 			byProvider[k] = p
 		}
 		for k, v := range day.ByModel {
@@ -149,6 +155,8 @@ func (s *Server) handleUsageStats(w http.ResponseWriter, r *http.Request) {
 			m.CachedTokens += v.CachedTokens
 			m.Failed += v.Failed
 			m.Cost += v.Cost
+			m.SubscriptionCost += v.SubscriptionCost
+			m.UnpricedRequests += v.UnpricedRequests
 			byModel[k] = m
 		}
 	}
@@ -161,6 +169,8 @@ func (s *Server) handleUsageStats(w http.ResponseWriter, r *http.Request) {
 		totalCached = history.CachedTokens
 		totalFailed = history.Failed
 		totalCost = history.Cost
+		totalSubscriptionCost = history.SubscriptionCost
+		totalUnpriced = history.UnpricedRequests
 		byProvider = history.ByProvider
 		byModel = history.ByModel
 		stats["totalsSource"] = "history"
@@ -179,6 +189,11 @@ func (s *Server) handleUsageStats(w http.ResponseWriter, r *http.Request) {
 	stats["totalCachedTokens"] = totalCached
 	stats["totalFailed"] = totalFailed
 	stats["totalCost"] = totalCost
+	// Split by basis so the panel can show what was actually spent separately
+	// from what a subscription channel would have cost at list price, and can
+	// say how many rows were never priced at all.
+	stats["totalSubscriptionCost"] = totalSubscriptionCost
+	stats["totalUnpricedRequests"] = totalUnpriced
 	stats["byProvider"] = byProvider
 	stats["byModel"] = byModel
 

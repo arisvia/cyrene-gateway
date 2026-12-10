@@ -880,6 +880,10 @@ export const zhCN = {
     resetScope: '当前范围内 {count} 条请求记录将被删除；账号、Key 与设置不受影响。',
     resetDone: '已清空统计：删除 {history} 条历史、{details} 条明细',
     estimatedCost: '估算成本',
+    costBasis: {
+      subscriptionEquivalent: '另有 {amount} 为订阅渠道按目录价折算',
+      unpricedRequests: '{count} 条请求无费率，未计入',
+    },
     tokenTrend: 'Token 趋势',
     breakdown: {
       cacheRate: '缓存命中',
@@ -957,6 +961,10 @@ export const zhCN = {
     loadingMeta: '加载元数据…',
     totalLatency: '总耗时',
     estimatedCost: '估算成本',
+    costBasis: {
+      subscription: '订阅渠道：按目录价折算，非实际支出',
+      unknown: '无匹配费率，未计价',
+    },
     cacheHit: '缓存命中',
     throughput: '平均速率',
     turns: '对话轮次',

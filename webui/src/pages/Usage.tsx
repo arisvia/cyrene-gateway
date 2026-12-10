@@ -11,10 +11,9 @@ import { fetchModelDisplayNameMap, resolveModelDisplayName, canonicalModelId } f
 import { clientDisplayName } from '@/lib/clients'
 import { useUrlState } from '@/lib/urlState'
 
-// Cost tracking is off: usageHistory.cost is written as a zero value, so every
-// total is $0 and rendering it would be a number the panel cannot stand behind.
-// Flip this once recordUsage prices tokens from the models.dev catalog.
-const COST_TRACKING = false
+// Cost tracking is live: recordUsage prices each request from the models.dev
+// rate card. A window whose rows were all unpriced shows an em dash rather than
+// $0.00 — the tokens were never measured, and a zero would claim they were free.
 import type { RequestDetail, LiveUsageEvent, UsageDimensionItem } from '@/types/domain'
 
 // One gateway request emits several events (accepted → routing → streaming →
@@ -234,6 +233,37 @@ const Usage: Component = () => {
     return (cached / prompt) * 100
   })
 
+  // The KPI tile shows what was actually spent. A subscription channel's
+  // list-price equivalent is a comparison figure, not money out, so it is
+  // subtracted here and reported separately — a total that mixes the two is
+  // neither a spend figure nor a comparison figure.
+  const costKpi = createMemo(() => {
+    const total = store.usageStats.totalCost ?? 0
+    const sub = store.usageStats.totalSubscriptionCost ?? 0
+    const unpriced = store.usageStats.totalUnpricedRequests ?? 0
+    if (total === 0 && unpriced > 0) return '—'
+    return fmtCost(total - sub)
+  })
+
+  const costKpiHint = createMemo(() => {
+    const sub = store.usageStats.totalSubscriptionCost ?? 0
+    const unpriced = store.usageStats.totalUnpricedRequests ?? 0
+    const parts: string[] = []
+    if (sub > 0) parts.push(t('usage.costBasis.subscriptionEquivalent', { amount: fmtCost(sub) }))
+    if (unpriced > 0) parts.push(t('usage.costBasis.unpricedRequests', { count: fmtNum(unpriced) }))
+    return parts.join(' · ')
+  })
+
+  // A bucket that was never priced shows an em dash, not $0.00: zero would
+  // claim the traffic was free when it was simply unmeasured. A bucket whose
+  // cost is entirely a subscription equivalent shows the figure with a tilde —
+  // it is what the tokens would have cost at list price, not money spent.
+  function breakdownCostText(item: { cost: number; subscriptionCost: number; unpricedRequests: number }): string {
+    if (item.unpricedRequests > 0 && item.cost === 0) return '—'
+    const metered = item.cost - item.subscriptionCost
+    return item.subscriptionCost > 0 && metered <= 0 ? `~${fmtCost(item.subscriptionCost)}` : fmtCost(metered)
+  }
+
   const kpis = createMemo(() => {
     const rate = cacheHitRate()
     // Four tiles on the 4-column grid. Input and output share one tile because
@@ -248,7 +278,7 @@ const Usage: Component = () => {
         label: t('usage.breakdown.cacheRate'),
         value: rate === null ? '—' : `${rate.toFixed(1)}%`,
       },
-      { label: t('usage.estimatedCost'), value: COST_TRACKING ? fmtCost(store.usageStats.totalCost ?? 0) : '—' },
+      { label: t('usage.estimatedCost'), value: costKpi(), hint: costKpiHint() || undefined },
     ]
   })
 
@@ -319,6 +349,8 @@ const Usage: Component = () => {
         failed,
         successRate,
         cost: v.cost || 0,
+        subscriptionCost: v.subscriptionCost || 0,
+        unpricedRequests: v.unpricedRequests || 0,
         // Versions observed for this client, most frequent first. Shown under
         // the name so a dozen patch releases do not become a dozen rows.
         versions: dim === 'client'
@@ -460,7 +492,7 @@ const Usage: Component = () => {
         }>
           <div class="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">
             <For each={kpis()}>
-              {k => <StatCard label={k.label} value={k.value} />}
+              {k => <StatCard label={k.label} value={k.value} hint={k.hint} />}
             </For>
           </div>
         </AsyncState>
@@ -620,7 +652,7 @@ ${t('usage.metrics.completionTokens')}: ${fmtNum(item.completionTokens)}
 ${t('usage.metrics.totalTokens')}: ${fmtNum(item.totalTokens)}
 ${t('usage.breakdown.cacheRate')}: ${item.cacheRate !== null ? item.cacheRate.toFixed(1) + '%' : '—'} (${fmtNum(item.cachedTokens)})
 ${t('usage.breakdown.successRate')}: ${item.successRate !== null ? item.successRate.toFixed(1) + '%' : '—'}
-${t('usage.metrics.cost')}: ${COST_TRACKING ? fmtCost(item.cost) : '—'}`}
+${t('usage.metrics.cost')}: ${breakdownCostText(item)}`}
                       >
                         <div class="min-w-0">
                           <div class="flex items-center gap-2 min-w-0">
@@ -676,7 +708,7 @@ ${t('usage.metrics.cost')}: ${COST_TRACKING ? fmtCost(item.cost) : '—'}`}
                         </span>
 
                         <span class="text-right font-mono text-[11px] text-faint tabular-nums">
-                          {COST_TRACKING ? fmtCost(item.cost) : '—'}
+                          {breakdownCostText(item)}
                         </span>
                       </div>
                     )}

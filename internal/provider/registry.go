@@ -118,6 +118,24 @@ func IsQoder(id string) bool {
 	return id == "qoder" || id == "qoder-cn"
 }
 
+// IsSubscriptionChannel reports whether a provider bills a flat subscription
+// rather than per token.
+//
+// Every OAuth channel in the registry is a CLI or IDE product the user has
+// already paid for — Antigravity, Claude Code, Cursor, Copilot, Qoder and the
+// rest — so a cost computed from its token counts is what those tokens would
+// have cost at the vendor's list price, not money anyone spent. Callers use this
+// to label the figure rather than to withhold it: the equivalent is still the
+// only way to compare a subscription channel against a metered one.
+//
+// An id the registry does not know is not a subscription channel. Custom
+// api-key connections added at runtime are metered by default, and guessing
+// otherwise would mislabel real spend.
+func IsSubscriptionChannel(id string) bool {
+	p, ok := GetProvider(id)
+	return ok && p.AuthType == "oauth"
+}
+
 // RegistryByCategory groups providers by category with counts
 type RegistryByCategory struct {
 	Category  string         `json:"category"`

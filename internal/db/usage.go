@@ -49,6 +49,13 @@ type DayCounter struct {
 	// Failed counts non-ok outcomes. Kept beside Requests so a success rate is
 	// derivable without a second query.
 	Failed int `json:"failed,omitempty"`
+	// SubscriptionCost is the part of Cost that is a list-price equivalent on a
+	// flat-fee channel rather than money spent. Tracked separately because a
+	// total that mixes both is neither a spend figure nor a comparison figure.
+	SubscriptionCost float64 `json:"subscriptionCost,omitempty"`
+	// UnpricedRequests counts rows no rate card covered. They contribute 0 to
+	// Cost, so without this the panel cannot tell "cheap" from "unmeasured".
+	UnpricedRequests int `json:"unpricedRequests,omitempty"`
 }
 
 // DayData is the JSON blob stored in usageDaily.
@@ -61,6 +68,8 @@ type DayData struct {
 	CachedTokens     int                   `json:"cachedTokens,omitempty"`
 	Failed           int                   `json:"failed,omitempty"`
 	Cost             float64               `json:"cost"`
+	SubscriptionCost float64               `json:"subscriptionCost,omitempty"`
+	UnpricedRequests int                   `json:"unpricedRequests,omitempty"`
 }
 
 // SaveUsageEntry records a new event on every call, regardless of e.ID or equal content.
@@ -156,6 +165,11 @@ func addUsageToDayWithCache(day *DayData, e UsageEntry, cachedTokens int) {
 		day.Failed++
 	}
 	day.Cost += e.Cost
+	sub, unpriced := priceBasisFromMeta(e.Meta, e.Cost)
+	day.SubscriptionCost += sub
+	if unpriced {
+		day.UnpricedRequests++
+	}
 	if e.Provider != "" {
 		day.ByProvider[e.Provider] = addUsageToCounterWithCache(day.ByProvider[e.Provider], e, cachedTokens)
 	}
@@ -179,6 +193,11 @@ func addUsageToCounterWithCache(c DayCounter, e UsageEntry, cachedTokens int) Da
 	if e.Status != "" && e.Status != "ok" {
 		c.Failed++
 	}
+	sub, unpriced := priceBasisFromMeta(e.Meta, e.Cost)
+	c.SubscriptionCost += sub
+	if unpriced {
+		c.UnpricedRequests++
+	}
 	return c
 }
 
@@ -200,6 +219,33 @@ func cachedTokensFromMeta(meta string) int {
 		return 0
 	}
 	return m.CachedTokens
+}
+
+// priceBasisFromMeta reads the pricing basis the handler recorded and splits a
+// row's cost accordingly: how much of it is a subscription-channel equivalent,
+// and whether the row was priced at all.
+//
+// Rows written before pricing existed carry no basis and are reported as
+// unpriced, which is what they are — their cost column is a zero value, not a
+// measurement.
+func priceBasisFromMeta(meta string, cost float64) (subscriptionCost float64, unpriced bool) {
+	if meta == "" {
+		return 0, true
+	}
+	var m struct {
+		PriceBasis string `json:"price_basis"`
+	}
+	if err := json.Unmarshal([]byte(meta), &m); err != nil {
+		return 0, true
+	}
+	switch m.PriceBasis {
+	case "metered":
+		return 0, false
+	case "subscription_equivalent":
+		return cost, false
+	default:
+		return 0, true
+	}
 }
 
 const usageHistoryColumns = `id, timestamp, provider, model, connectionId, apiKey, endpoint, promptTokens, completionTokens, cost, status, tokens, meta`

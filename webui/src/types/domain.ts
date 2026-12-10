@@ -119,6 +119,10 @@ export interface UsageDimensionItem {
   cachedTokens?: number
   /** Non-ok outcomes, for deriving a success rate. */
   failed?: number
+  /** Part of `cost` that is a list-price equivalent on a flat-fee channel. */
+  subscriptionCost?: number
+  /** Rows in this bucket no rate card covered; they contribute 0 to `cost`. */
+  unpricedRequests?: number
 }
 
 export interface UsageStats {
@@ -127,6 +131,10 @@ export interface UsageStats {
   totalPromptTokens?: number
   totalCompletionTokens?: number
   totalCost?: number
+  /** Part of `totalCost` that is a subscription-channel list-price equivalent. */
+  totalSubscriptionCost?: number
+  /** Requests in the window no rate card covered. */
+  totalUnpricedRequests?: number
   /** Prompt tokens served from cache, window-wide. */
   totalCachedTokens?: number
   /** Non-ok outcomes, window-wide. */
@@ -153,6 +161,19 @@ export interface RequestDetail {
   promptTokens?: number
   completionTokens?: number
   cost?: number
+  /**
+   * What `cost` means on this row:
+   * - `metered`: money spent at the provider's per-token rate
+   * - `subscription_equivalent`: what the same tokens would cost at list price on
+   *   a flat-fee channel — a comparison figure, not spend
+   * - `unknown`: no rate card covered this row; `cost` is 0 because nothing was
+   *   measured, not because it was free
+   */
+  priceBasis?: 'metered' | 'subscription_equivalent' | 'unknown'
+  /** Rate-card provenance, e.g. "models.dev:> 272000" for a long-context tier. */
+  priceSource?: string
+  /** Vendor whose rate card priced the row. */
+  priceProvider?: string
   latencyMs?: number
   connectionId?: string
   endpoint?: string

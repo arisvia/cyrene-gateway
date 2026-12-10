@@ -77,6 +77,13 @@ func (s *Server) recordUsage(uc *usageContext, u usage.Usage) {
 	// upstream actually reported are billable: the len/4 fallback above is a
 	// display estimate, and pricing it would put a fabricated number in the one
 	// column operators reconcile against a provider invoice.
+	//
+	// priceBasis is what the panel needs to tell three very different zeroes
+	// apart: a real charge, a model no catalog covers, and a subscription
+	// channel where the computed figure is a list-price equivalent rather than
+	// money anyone spent.
+	priceBasis := "unknown"
+	priceSource, priceProvider := "", ""
 	if usageKnown {
 		if price, ok := model.LookupPrice(uc.Provider, uc.Model); ok {
 			res := model.EstimateCost(price, model.CostInput{
@@ -88,10 +95,20 @@ func (s *Server) recordUsage(uc *usageContext, u usage.Usage) {
 			})
 			if res.Known {
 				entry.Cost = res.Cost
+				priceSource, priceProvider = res.Source, res.Price.Provider
 				meta["price_source"] = res.Source
 				meta["price_provider"] = res.Price.Provider
 				if res.Tier != nil {
 					meta["price_tier_size"] = res.Tier.Size
+				}
+				// A subscription channel bills a flat fee, so this figure is what
+				// the same tokens would have cost at the vendor's list price. It is
+				// useful for comparing channels and useless as a spend figure, so
+				// the row has to say which it is.
+				if provider.IsSubscriptionChannel(uc.Provider) {
+					priceBasis = "subscription_equivalent"
+				} else {
+					priceBasis = "metered"
 				}
 			} else {
 				meta["price_unknown"] = true
@@ -102,6 +119,7 @@ func (s *Server) recordUsage(uc *usageContext, u usage.Usage) {
 	} else {
 		meta["price_unknown"] = true
 	}
+	meta["price_basis"] = priceBasis
 	if u.CacheWriteTokens > 0 {
 		meta["cache_write_tokens"] = u.CacheWriteTokens
 	}
@@ -155,6 +173,11 @@ func (s *Server) recordUsage(uc *usageContext, u usage.Usage) {
 		"latencyMs":        latencyMs,
 		"endpoint":         uc.Endpoint,
 		"usageKnown":       usageKnown,
+		// Tells the panel which kind of number `cost` is: a real charge, a
+		// list-price equivalent on a subscription channel, or nothing.
+		"priceBasis":    priceBasis,
+		"priceSource":   priceSource,
+		"priceProvider": priceProvider,
 	}
 	if uc.Turns > 0 {
 		rdData["turns"] = uc.Turns

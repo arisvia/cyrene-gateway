@@ -882,6 +882,10 @@ export const enUS: TranslationDict = {
     resetScope: '{count} request records in the current range will be deleted. Accounts, keys, and settings are untouched.',
     resetDone: 'Statistics cleared: {history} history rows and {details} detail rows deleted',
     estimatedCost: 'Estimated Cost',
+    costBasis: {
+      subscriptionEquivalent: 'plus {amount} at list price on subscription channels',
+      unpricedRequests: '{count} requests unpriced and excluded',
+    },
     tokenTrend: 'Token Trends',
     breakdown: {
       cacheRate: 'Cache hit',
@@ -959,6 +963,10 @@ export const enUS: TranslationDict = {
     loadingMeta: 'Loading metadata...',
     totalLatency: 'Total Latency',
     estimatedCost: 'Estimated Cost',
+    costBasis: {
+      subscription: 'Subscription channel: list-price equivalent, not spend',
+      unknown: 'No rate card matched; unpriced',
+    },
     cacheHit: 'Cache hit',
     throughput: 'Throughput',
     turns: 'Turns',

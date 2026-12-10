@@ -3,7 +3,7 @@ import { Modal, Badge, Button, Spinner, Segmented, Descriptions, CodeBlock, Icon
 import { ProviderAvatar } from '@/components/ui'
 import { api } from '@/lib/api'
 import { useI18n } from '@/i18n'
-import { formatNumber as fmtNum, formatCost as fmtCost, timeAgo as fmtTime, timeUnitsFor } from '@/lib/format'
+import { formatNumber as fmtNum, formatCostBasis as fmtCostBasis, timeAgo as fmtTime, timeUnitsFor } from '@/lib/format'
 import { fetchModelDisplayNameMap, resolveModelDisplayName, canonicalModelId } from '@/lib/models'
 import { clientDisplayWithVersion } from '@/lib/clients'
 import type { RequestDetail } from '@/types/domain'
@@ -159,8 +159,19 @@ export const RequestDetailModal: Component<RequestDetailModalProps> = props => {
                 <div class="p-3.5 rounded-xl bg-surface-inset/40 border border-subtle/60">
                   <div class="text-xs text-faint">{t('requestDetail.estimatedCost')}</div>
                   <div class="text-base font-semibold mt-1 tabular-nums text-text">
-                    {fmtCost(props.item?.cost ?? 0)}
+                    {fmtCostBasis(props.item?.cost ?? 0, props.item?.priceBasis)}
                   </div>
+                  <Show when={props.item?.priceBasis === 'subscription_equivalent'}>
+                    <div class="text-[11px] text-faint mt-0.5">{t('requestDetail.costBasis.subscription')}</div>
+                  </Show>
+                  <Show when={props.item?.priceBasis === 'unknown'}>
+                    <div class="text-[11px] text-faint mt-0.5">{t('requestDetail.costBasis.unknown')}</div>
+                  </Show>
+                  <Show when={!!props.item?.priceSource}>
+                    <div class="text-[11px] text-faint mt-0.5" title={props.item?.priceProvider || ''}>
+                      {props.item?.priceSource}
+                    </div>
+                  </Show>
                 </div>
                 <div class="p-3.5 rounded-xl bg-surface-inset/40 border border-subtle/60">
                   <div class="text-xs text-faint">{t('requestDetail.throughput')}</div>

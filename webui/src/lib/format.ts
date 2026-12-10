@@ -28,6 +28,24 @@ export function formatCost(cost: number | undefined | null): string {
   return '$' + cost.toFixed(2)
 }
 
+// CostBasis says what a cost figure means. A zero from an unpriced row and a
+// zero from a genuinely free request look identical as numbers, so the basis has
+// to travel with the value or the panel cannot tell them apart.
+export type CostBasis = 'metered' | 'subscription_equivalent' | 'unknown' | undefined
+
+// formatCostBasis renders a cost with its basis made explicit.
+//
+// `unknown` renders an em dash rather than $0.0000: the row was never measured,
+// and printing a zero would claim it was free. `subscription_equivalent` gets a
+// tilde, because the figure is what the tokens would have cost at list price on a
+// channel that bills a flat fee — useful for comparing channels, wrong as a
+// spend figure.
+export function formatCostBasis(cost: number | undefined | null, basis: CostBasis): string {
+  if (basis === 'unknown') return '—'
+  const text = formatCost(cost)
+  return basis === 'subscription_equivalent' ? `~${text}` : text
+}
+
 export function formatBytes(bytes: number | undefined | null): string {
   const b = Number(bytes) || 0
   if (b < 1024) return `${b} B`
