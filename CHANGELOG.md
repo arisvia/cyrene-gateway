@@ -6,22 +6,28 @@
 
 ### Added
 - **基于 models.dev 的请求成本估算**：`usage.cost` 列此前恒为 0，现按 models.dev 费率卡在记账时计算。费率索引按 `(provider, model)` 而非平铺模型 id 建立——4041 个唯一 id 中有 1225 个跨 provider 重复、其中 979 个费率不一致（`claude-opus-5` 每百万输入 token 从 $5 到 $1.17 不等），平铺表会让部分连接按转售商、部分按第一方计价，且取舍由 provider id 字典序决定。支持长上下文分档（取 `cost.tiers[].tier.size` 真实阈值，而非 `context_over_200k` 字段名中写死的 200K）、缓存读写分档计价、渠道→厂商映射与 `canonical_model_id` 归一；仅对上游真实上报的 token 计价，`len/4` 兜底估算不参与计费，未匹配到费率的行标记 `price_unknown` 而非记为 0。
-- **不透明上游 ID 经 display_name 定价**：部分渠道以下游不可见的自有 ID 路由（Qoder 下发 `qmodel_latest` / `mmodel_latest` / `kmodel_latest`），这些 ID 对 models.dev 毫无意义，但其目录中的 `display_name` 是真实条目（`Qwen4-Max` / `MiniMax-M4` / `Kimi-K3.1-Pro`）。ID 未匹配时回退到显示名的**精确**匹配（归一化后仅比对全等，不做包含匹配——否则 `Qwen4-Max` 会匹配到 `Qwen4-Max-Preview`，给错模型一个看似合理的价格比不给价格更糟），并经 `canonical_model_id` 归一到第一方费率。实测 30 天 16549 条请求中 15785 条（95.4%）为 Qoder，此前全部落入 `price_unknown`。定价路径记入 `meta.price_via`。
-- **成本口径区分：实际支出 / 订阅折算 / 未计价**：订阅渠道（OAuth 类，共 13 个）按固定费用计费，其按目录价算出的金额是横向对比用的折算值而非真实支出。`meta.price_basis` 标记 `metered` / `subscription_equivalent` / `unknown` 三态；用量统计新增 `SubscriptionCost` 与 `UnpricedRequests`，成本 KPI 从总额中扣除订阅折算部分并在提示行说明扣除额与未计价条数；请求详情补充口径说明与费率来源。此前前端 `COST_TRACKING` 硬开关为关，金额一律显示 `$0.0000`。
-- **RTK 测试输出结构化过滤**：`go test -json` 与 pytest 输出不再走首尾截断（失败断言细节恰在输出中部），改为保留全部失败证据、丢弃通过用例噪音的结构化过滤。覆盖编译错误（`go test -json` 以 `ImportPath` + `build-output` 下发，不含 `Package` 字段）、超时与 `os.Exit(1)` 等无 per-test 判决的场景、pytest `short test summary info` 块及 `-q --tb=no` 形态。
-- **文件查看类工具豁免压缩**：`read` / `read_file` / `view` / `cat` 等输出为磁盘字节原样视图的工具结果在所有压缩级别下保持不变，避免后续 Edit 因字节失配而失败。覆盖 Claude Code `NotebookRead`、Gemini CLI `read_many_files`、Cursor/Claude Code 的 `mcp__filesystem__*` 命名空间形式，并在 assistant 轮次被裁剪或代理丢弃时回退到结果自身的 `name` 字段识别。
-- **上游 TLS 密钥交换组收敛**：默认仅提供 `X25519:P-256:P-384`，规避默认后量子混合 ClientHello 被 DPI 设备、企业 TLS 终端或 TUN fake-IP 代理重置而表现为「上游偶发失败」的问题；`CYRENE_TLS_ECDH_CURVES` 可覆盖，部分有效值按可解析部分生效而不会静默回退。
+- **不透明上游 ID 经 display_name 定价**：部分渠道以下游不可见的自有 ID 路由（Qoder 下发 `qmodel_latest` / `mmodel_latest` / `kmodel_latest`），这些 ID 对 models.dev 毫无意义，但其目录中的 `display_name` 是真实条目（`Qwen4-Max` / `MiniMax-M4` / `Kimi-K3.1-Pro`）。ID 未匹配时回退到显示名的**精确**匹配（归一化后仅比对全等，不做包含匹配——否则 `Qwen4-Max` 会匹配到 `Qwen4-Max-Preview`，给错模型一个看似合理的价格比不给价格更糟），并经 `canonical_model_id` 归一到第一方费率。**仅对 models.dev 未收录的渠道生效**：已收录的渠道只应为自家模型报价，回退会让 `openai` 路由到 `claude-opus-5` 这类错误拿到一个看似合理的 anthropic 价格。实测 30 天 16549 条请求中 15785 条（95.4%）为 Qoder，此前全部落入 `price_unknown`。定价路径记入 `meta.price_via` 并在请求详情中展示。
+- **成本口径区分：实际支出 / 订阅折算 / 未计价**：按固定费用计费的连接，其按目录价算出的金额是横向对比用的折算值而非真实支出。`meta.price_basis` 标记 `metered` / `subscription_equivalent` / `unknown` 三态；用量统计新增 `SubscriptionCost` 与 `UnpricedRequests`，成本 KPI 从总额中扣除订阅折算部分并在提示行说明扣除额与未计价条数；请求详情补充口径说明与费率来源。**口径按连接自身的认证方式判定**，而非渠道默认值——7 个渠道默认 oauth 但接受按量计费的 api-key（kimi 的 api-key 走通用 Moonshot 端点、xai 的走按 token 计费控制台），按默认值判定会把真实支出标成折算值并从支出总额中减掉；`openai` 默认 api-key 但接受 OAuth（走 ChatGPT 订阅后端），按默认值判定则会把折算值当成真实支出。此前前端 `COST_TRACKING` 硬开关为关，金额一律显示 `$0.0000`。
+- **RTK 测试输出结构化过滤**：`go test -json` 与 pytest 输出不再走首尾截断（失败断言细节恰在输出中部），改为保留全部失败证据、丢弃通过用例噪音的结构化过滤。覆盖编译错误（`go test -json` 以 `ImportPath` + `build-output` 下发，不含 `Package` 字段）、超时与 `os.Exit(1)` 等无 per-test 判决的场景、同一流内多次运行（`-count=N` / 重试）时较早的失败、工具结果被截断导致包未到终态的场景、pytest `short test summary info` 块及 `-q --tb=no` 形态。
+- **文件查看类工具豁免压缩**：`read` / `read_file` / `view` / `cat` 等输出为磁盘字节原样视图的工具结果在所有压缩级别下保持不变，避免后续 Edit 因字节失配而失败。覆盖 Claude Code `NotebookRead`、Gemini CLI `read_many_files`，以及 `mcp__<任意 server>__<read 工具>` 命名空间形式（server 段不枚举——运维可任意命名，只登记 `filesystem` 字面量会让其他 server 的 read 工具仍被压缩，正是该豁免要防的 Edit 失配），并在 assistant 轮次被裁剪或代理丢弃时回退到结果自身的 `name` 字段识别。
+- **上游 TLS 密钥交换组收敛**：默认仅提供 `X25519:P-256:P-384`，规避默认后量子混合 ClientHello 被 DPI 设备、企业 TLS 终端或 TUN fake-IP 代理重置而表现为「上游偶发失败」的问题；`CYRENE_TLS_ECDH_CURVES` 可覆盖，部分有效值按可解析部分生效而不会静默回退。覆盖项包含 4 个后量子混合组（默认移除的正是它们，该变量作为反向问题的出口必须能恢复），未识别的条目会记录告警——此前「已设置」与「已设置但被忽略」在运行时完全不可区分。
 
 ### Fixed
 - **流式缓存写 token 少计**：两处 Anthropic SSE 聚合循环遗漏 `CacheWriteTokens`（其中一处连 `CachedTokens` 也未合并），缓存写 token 按输入价计费，导致每个流式写缓存轮次按两档费率之差少计（`claude-opus-5` 为 $5.00 vs $6.25/百万）。
-- **测试输出误判毁坏非测试内容**：RTK 过滤器入口曾以宽松的通过/失败计数正则作为判定条件，应用日志、`gh run view --log` 输出与 CI 摘要中引用的计数横幅会命中，随后只保留该横幅、删除其余全部内容（实测 1913 → 162 字节）。现要求真实的 pytest 会话标记或显式 FAILURES/ERRORS/short-summary 横幅。
-- **pytest 失败详情被内部横幅截断**：失败段内 captured stdout 中的 `===== something =====` 行被当作段落边界，导致其所属失败详情被截断；段落边界现取 pytest 自身横幅白名单。
-- **CRLF 文本内容丢失**：控制字符归一化曾把 CRLF 的 `\r` 当作终端重绘覆盖，删除整行内容，Windows 文件列表会被清空为空字符串；现仅将其后仍有内容的 `\r` 视为重绘，CRLF 行尾原样保留。
+- **测试输出误判毁坏非测试内容**：RTK 过滤器入口曾以宽松的通过/失败计数正则作为判定条件，应用日志、`gh run view --log` 输出与 CI 摘要中引用的计数横幅会命中，随后只保留该横幅、删除其余全部内容（实测 1913 → 162 字节）。现要求真实的 pytest 会话头、`short test summary info` 块，或 `rootdir:` 与 `collected N items` 成对出现——单独的 FAILURES 横幅仍会被部署日志与 CI 作业日志引用，命中后会删掉其上方的全部真实日志行。
+- **pytest 失败详情被内部横幅截断**：失败段内 captured stdout 中的 `===== something =====` 行被当作段落边界，导致其所属失败详情被截断。实测 `===== 0 errors =====`、`===== server errors =====`、`===== warnings summary =====` 这类应用自身横幅都会关闭 FAILURES 段，删除其后的根因行与断言定位行——正是过滤器要保护的内容。现失败段一旦开启即保留到结尾，任何横幅都不再关闭它。
+- **CRLF 与 `\r\r\n` 文本内容丢失**：控制字符归一化曾把 CRLF 的 `\r` 当作终端重绘覆盖，删除整行内容，Windows 文件列表会被清空为空字符串；现仅将其后仍有内容的 `\r` 视为重绘，CRLF 行尾原样保留。`\r\r\n` 变体（`unix2dos` 跑两次、部分 Windows writer）同样会把整个文件塌成空串，且在 `RTKLossless`（契约为仅无损）下同样生效，现已修正。已知边界：纯 CR 分隔的内容（classic Mac 行尾、CR 作字段分隔符）与重绘无法区分，仍会塌成末段——按数据处理会破坏终端输出依赖的单行重绘，而这类内容在工具结果中远比重绘罕见。
 - **转售渠道费率被 canonical 跳转覆盖**：映射渠道自身即转售商时（`glm`→`zai`、`alicode`→`alibaba` 等），`canonical_model_id` 归一会丢弃运营方实际付费的费率并替换为其他厂商（实测 11 个渠道 165 个 id 发生换厂商，`zai/glm-5` $1.00/$3.20 被替换为 `zhipuai` $0.59758/$2.68911）。现渠道自有费率卡优先，canonical 仅用于 models.dev 未收录的渠道；渠道已知但不发布该模型时判定为未匹配，不再借用其他厂商费率。
 - **GLM 渠道指向转售商**：`glm` / `glm-cn` 原映射到 `zai`（转售商），应为第一方 `zhipuai`（同 id 费率约差一倍）。
 - **第一方厂商名单缺失**：`firstPartyVendors` 缺少 `minimax` / `meta` / `xiaomi` / `amazon` / `zhipuai` 等 14 个厂商，导致未映射渠道的同 id 费率由字典序靠前的转售商胜出（`MiniMax-M3` 高估约 140%）。
 - **Antigravity Claude 模型无法定价**：`google` 不发布任何 claude id，Antigravity 的 Claude 流量会落入按模型 id 的兜底匹配；现渠道映射支持多厂商有序列表。
 - **非 CSI 转义序列未清理**：控制字符归一化的前置判断仅匹配 `\x1b]`，`ESC N` / `ESC =` 等序列会残留。
+- **带厂商前缀的渠道自有费率卡够不到**：先剥掉模型 ID 的 provider 前缀再查渠道自有卡，使 openrouter 等以 `z-ai/glm-5.2` 形式发布卡片的渠道整份目录都查不到，随后落到按裸 ID 的全局兜底、套用其他厂商费率（实测 openrouter 371 个 id 全部如此，最差偏差 170 倍）。现同时尝试原始 ID 与剥前缀后的形式。
+- **同一流内重复运行的失败被后一次通过覆盖**：`-count=N` 或重试使同名测试在一条流里出现多次，单值 verdict 被最后一条记录覆盖，首次失败的输出整段丢失而 package 仍报 FAIL。
+- **未到终态的包被整体丢弃**：工具结果被截断或 `go test` 被 kill 时，产出过输出但没有 package 级判决的包，在其他包失败时被丢弃（panic 与 goroutine dump 随之消失），无其他失败时整条流被当作全绿。
+- **空窗口与全订阅窗口显示 `$0.0000`**：无请求的窗口与全部为订阅折算的窗口都会打印裸 `$0.0000`，后者与同一页面明细行的 `~$x` 口径直接冲突——一个说没花钱，另一个说有折算额。
+- **历史行的成本口径缺失**：本次之前的 usage 行与 daily 聚合块不含 `price_basis` / `subscriptionCost` / `unpricedRequests` 字段，默认 7d/30d 周期会解码为 0 并显示 `$0.0000` 且无任何提示；请求详情对历史行同样回落到 `$0.0000`。现口径拆分对所有周期均从明细行取得，缺失字段的历史行按未计价渲染。
+- **`CYRENE_TLS_ECDH_CURVES` 无法恢复后量子混合组**：覆盖表不含任何 PQ 条目，运维写 `x25519mlkem768` 会解析为空并静默回落默认列表——拿到的正是该变量要撤销的「无 PQ 默认值」，无错误、无日志。
 
 
 ## [1.15.1] - 2026-12-03
