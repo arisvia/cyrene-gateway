@@ -46,3 +46,6 @@ Thumbs.db
 !.vscode/launch.json
 !.vscode/extensions.json
 .idea/
+
+# models.dev catalog snapshot downloaded for local pricing verification
+models-dev.json
