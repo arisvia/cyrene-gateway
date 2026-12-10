@@ -964,6 +964,7 @@ export const zhCN = {
     costBasis: {
       subscription: '订阅渠道：按目录价折算，非实际支出',
       unknown: '无匹配费率，未计价',
+      viaDisplayName: '上游 ID 不透明，按目录显示名「{name}」匹配费率',
     },
     cacheHit: '缓存命中',
     throughput: '平均速率',

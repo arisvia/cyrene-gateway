@@ -237,12 +237,24 @@ const Usage: Component = () => {
   // list-price equivalent is a comparison figure, not money out, so it is
   // subtracted here and reported separately — a total that mixes the two is
   // neither a spend figure nor a comparison figure.
+  //
+  // Three windows must not print a bare "$0.0000", which reads as "this was
+  // free" when it means something else:
+  //   - nothing priced at all (unpriced rows, or no requests): an em dash;
+  //   - every row a subscription equivalent: the tilde form the breakdown rows
+  //     already use, so one page does not show $0.0000 and ~$2.25 for the same
+  //     condition;
+  //   - an empty window: an em dash, because a total of zero over zero requests
+  //     is not a measurement.
   const costKpi = createMemo(() => {
     const total = store.usageStats.totalCost ?? 0
     const sub = store.usageStats.totalSubscriptionCost ?? 0
     const unpriced = store.usageStats.totalUnpricedRequests ?? 0
-    if (total === 0 && unpriced > 0) return '—'
-    return fmtCost(total - sub)
+    const requests = store.usageStats.totalRequests ?? 0
+    const metered = total - sub
+    if (total === 0) return requests > 0 && unpriced > 0 ? '—' : requests > 0 ? fmtCost(0) : '—'
+    if (metered <= 0) return `~${fmtCost(sub)}`
+    return fmtCost(metered)
   })
 
   const costKpiHint = createMemo(() => {
@@ -258,8 +270,8 @@ const Usage: Component = () => {
   // claim the traffic was free when it was simply unmeasured. A bucket whose
   // cost is entirely a subscription equivalent shows the figure with a tilde —
   // it is what the tokens would have cost at list price, not money spent.
-  function breakdownCostText(item: { cost: number; subscriptionCost: number; unpricedRequests: number }): string {
-    if (item.unpricedRequests > 0 && item.cost === 0) return '—'
+  function breakdownCostText(item: { cost: number; subscriptionCost: number; unpricedRequests: number; requests?: number }): string {
+    if (item.cost === 0) return item.unpricedRequests > 0 || (item.requests ?? 1) === 0 ? '—' : fmtCost(0)
     const metered = item.cost - item.subscriptionCost
     return item.subscriptionCost > 0 && metered <= 0 ? `~${fmtCost(item.subscriptionCost)}` : fmtCost(metered)
   }

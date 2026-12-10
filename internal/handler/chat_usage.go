@@ -102,17 +102,28 @@ func (s *Server) recordUsage(uc *usageContext, u usage.Usage) {
 	// money anyone spent.
 	priceBasis := "unknown"
 	priceSource, priceProvider := "", ""
+	// priceVia and priceDisplayName are what let the panel explain an unexpected
+	// vendor: a row priced through a display name resolves to a rate card the
+	// channel does not itself publish, so the request detail has to say so.
+	priceVia, priceDisplayName := "", ""
 	if usageKnown {
 		price, ok := model.LookupPrice(uc.Provider, uc.Model)
-		priceVia := "id"
-		if !ok {
+		priceVia = "id"
+		if !ok && !model.ChannelKnownToCatalog(uc.Provider) {
 			// An opaque upstream id ("qmodel_latest") means nothing to models.dev,
 			// but the provider's catalog labels it with the real model name
 			// ("Qwen4-Max"), which is a genuine entry. Without this, every Qoder
 			// request prices as unknown.
+			//
+			// Only for a channel models.dev has never heard of. A channel it knows
+			// is expected to answer for its own models and only its own, so a model
+			// it does not publish is a routing mistake: rescuing that from a global
+			// name index gave openai's "claude-opus-5" a confident anthropic price,
+			// which is exactly the fabricated number this module refuses to write.
 			if name := s.modelDisplayName(uc.Provider, uc.Model); name != "" {
 				if byName, nameOK := model.LookupPriceByDisplayName(name); nameOK {
 					price, ok, priceVia = byName, true, "display_name"
+					priceDisplayName = name
 					meta["price_display_name"] = name
 				}
 			}
@@ -134,11 +145,15 @@ func (s *Server) recordUsage(uc *usageContext, u usage.Usage) {
 				if res.Tier != nil {
 					meta["price_tier_size"] = res.Tier.Size
 				}
-				// A subscription channel bills a flat fee, so this figure is what
-				// the same tokens would have cost at the vendor's list price. It is
-				// useful for comparing channels and useless as a spend figure, so
-				// the row has to say which it is.
-				if provider.IsSubscriptionChannel(uc.Provider) {
+				// A subscription connection bills a flat fee, so this figure is
+				// what the same tokens would have cost at the vendor's list price.
+				// It is useful for comparing channels and useless as a spend
+				// figure, so the row has to say which it is.
+				//
+				// The connection's own auth mode decides, not the channel's
+				// default: an api-key on kimi or xai is metered, and an OAuth
+				// connection on openai is the ChatGPT subscription.
+				if provider.IsSubscriptionConnection(uc.Provider, uc.AuthType) {
 					priceBasis = "subscription_equivalent"
 				} else {
 					priceBasis = "metered"
@@ -211,6 +226,10 @@ func (s *Server) recordUsage(uc *usageContext, u usage.Usage) {
 		"priceBasis":    priceBasis,
 		"priceSource":   priceSource,
 		"priceProvider": priceProvider,
+		"priceVia":      priceVia,
+	}
+	if priceDisplayName != "" {
+		rdData["priceDisplayName"] = priceDisplayName
 	}
 	if uc.Turns > 0 {
 		rdData["turns"] = uc.Turns

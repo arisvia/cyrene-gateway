@@ -386,9 +386,13 @@ func modelsDevProvidersFor(provider string) []string {
 // LookupPrice resolves a gateway (provider, model) pair to a rate card.
 //
 // Resolution order:
-//  1. The channel's own card, through gatewayProviderToModelsDev. Authoritative:
-//     the operator is billed by this provider, so this is the honest estimate
-//     even when the provider is a reseller.
+//  1. The channel's own card, under the id exactly as sent and again with any
+//     provider prefix stripped. Authoritative: the operator is billed by this
+//     provider, so this is the honest estimate even when the provider is a
+//     reseller. The unstripped form matters because some channels publish their
+//     cards under vendor-prefixed ids ("z-ai/glm-5.2"), and stripping first
+//     made those cards unreachable — openrouter's whole catalog then fell
+//     through to whatever another vendor charged for the bare id.
 //  2. A miss, when the channel is known to models.dev but does not publish this
 //     model. Borrowing another vendor's rate here would put a plausible number on
 //     a request that never happened.
@@ -410,6 +414,7 @@ func LookupPrice(provider, modelID string) (ModelPrice, bool) {
 	if idx := strings.Index(bare, "/"); idx > 0 {
 		bare = bare[idx+1:]
 	}
+	pids := modelsDevProvidersFor(provider)
 
 	// 1. The channel's own card wins outright.
 	//
@@ -421,9 +426,11 @@ func LookupPrice(provider, modelID string) (ModelPrice, bool) {
 	// zhipuai $0.59758/$2.68911. The operator pays the reseller, so the reseller's
 	// card is the honest estimate. Canonical resolution belongs only to the
 	// fallback below, where there is no channel card to honour.
-	for _, pid := range modelsDevProvidersFor(provider) {
-		if p, ok := cat[pricingKey(pid, bare)]; ok && p.known() {
-			return p, true
+	for _, id := range dedupeIDs(modelID, bare) {
+		for _, pid := range pids {
+			if p, ok := cat[pricingKey(pid, id)]; ok && p.known() {
+				return p, true
+			}
 		}
 	}
 
@@ -431,9 +438,11 @@ func LookupPrice(provider, modelID string) (ModelPrice, bool) {
 	// cases, both a miss: the card exists with no usable rate, or the channel
 	// simply does not publish this id. Falling through to the by-model index here
 	// would price a routing mistake at another vendor's rate.
-	for _, pid := range modelsDevProvidersFor(provider) {
-		if _, ok := cat[pricingKey(pid, bare)]; ok {
-			return ModelPrice{}, false
+	for _, id := range dedupeIDs(modelID, bare) {
+		for _, pid := range pids {
+			if _, ok := cat[pricingKey(pid, id)]; ok {
+				return ModelPrice{}, false
+			}
 		}
 	}
 	if channelKnownToCatalog(cat, provider) {
@@ -452,6 +461,28 @@ func LookupPrice(provider, modelID string) (ModelPrice, bool) {
 		}
 	}
 	return ModelPrice{}, false
+}
+
+// dedupeIDs returns the id forms to try, longest-context first and without
+// repeating one: the id exactly as sent, then the prefix-stripped form when it
+// differs.
+func dedupeIDs(modelID, bare string) []string {
+	if bare == "" || bare == modelID {
+		return []string{modelID}
+	}
+	return []string{modelID, bare}
+}
+
+// ChannelKnownToCatalog reports whether models.dev publishes anything at all for
+// this gateway channel. The display-name fallback has to respect it: a channel
+// models.dev knows is expected to answer for its own models and only its own, so
+// a model it does not publish is a routing mistake and must stay unpriced
+// instead of being rescued by a global name index.
+func ChannelKnownToCatalog(provider string) bool {
+	pricingMu.RLock()
+	cat := pricingCache
+	pricingMu.RUnlock()
+	return channelKnownToCatalog(cat, provider)
 }
 
 // LookupPriceByDisplayName resolves a rate card from the human-readable name a

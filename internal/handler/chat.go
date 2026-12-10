@@ -41,7 +41,14 @@ type usageContext struct {
 	Provider     string
 	Model        string
 	ConnectionID string
-	APIKey       string
+	// AuthType is how this connection authenticates ("oauth", "api-key",
+	// "access_token"). It decides whether a computed cost is money spent or a
+	// list-price equivalent: a channel can offer both modes, and only the OAuth
+	// one bills a flat fee. The registry's default is not a substitute — kimi,
+	// qoder and xai all default to oauth and all accept an api-key that is
+	// metered.
+	AuthType string
+	APIKey   string
 	// APIKeyID and APIKeyName identify the dispatching key. The bare value in
 	// APIKey is the secret itself, which is neither readable nor stable enough
 	// to group reporting by: keys get renamed, and deleted keys leave rows that
@@ -794,6 +801,7 @@ func (s *Server) attemptSingleModelChat(
 		Provider:      modelInfo.Provider,
 		Model:         modelInfo.Model,
 		ConnectionID:  conn.ID,
+		AuthType:      conn.AuthType,
 		APIKey:        extractRequestAPIKey(r),
 		APIKeyID:      apiKeyID,
 		APIKeyName:    apiKeyName,

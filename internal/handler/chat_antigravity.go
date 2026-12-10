@@ -350,6 +350,7 @@ func (s *Server) handleAntigravityChat(
 		Provider:      conn.Provider,
 		Model:         modelInfo.Model,
 		ConnectionID:  conn.ID,
+		AuthType:      conn.AuthType,
 		APIKey:        extractRequestAPIKey(r),
 		APIKeyID:      apiKeyID,
 		APIKeyName:    apiKeyName,

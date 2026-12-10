@@ -54,6 +54,12 @@ export const RequestDetailModal: Component<RequestDetailModalProps> = props => {
     if (out <= 0 || ms < 50) return null
     return out / (ms / 1000)
   }
+
+  // A row persisted before the basis split carries no priceBasis at all. Its
+  // cost is a zero because nothing was measured, not because the request was
+  // free, so it has to render as unknown rather than falling through to a bare
+  // "$0.0000" — the exact confusion the split was added to remove.
+  const priceBasis = () => detail()?.priceBasis ?? 'unknown'
   // 清洗并提取对话内容（过滤冗长思考过程 <thinking> ... </thinking>）
   const cleanPayload = () => {
     const raw = detail()
@@ -159,17 +165,25 @@ export const RequestDetailModal: Component<RequestDetailModalProps> = props => {
                 <div class="p-3.5 rounded-xl bg-surface-inset/40 border border-subtle/60">
                   <div class="text-xs text-faint">{t('requestDetail.estimatedCost')}</div>
                   <div class="text-base font-semibold mt-1 tabular-nums text-text">
-                    {fmtCostBasis(props.item?.cost ?? 0, props.item?.priceBasis)}
+                    {fmtCostBasis(props.item?.cost ?? 0, priceBasis())}
                   </div>
-                  <Show when={props.item?.priceBasis === 'subscription_equivalent'}>
+                  <Show when={priceBasis() === 'subscription_equivalent'}>
                     <div class="text-[11px] text-faint mt-0.5">{t('requestDetail.costBasis.subscription')}</div>
                   </Show>
-                  <Show when={props.item?.priceBasis === 'unknown'}>
+                  <Show when={priceBasis() === 'unknown'}>
                     <div class="text-[11px] text-faint mt-0.5">{t('requestDetail.costBasis.unknown')}</div>
                   </Show>
                   <Show when={!!props.item?.priceSource}>
                     <div class="text-[11px] text-faint mt-0.5" title={props.item?.priceProvider || ''}>
                       {props.item?.priceSource}
+                      <Show when={props.item?.priceProvider}>
+                        <span class="ml-1">· {props.item?.priceProvider}</span>
+                      </Show>
+                    </div>
+                  </Show>
+                  <Show when={props.item?.priceVia === 'display_name'}>
+                    <div class="text-[11px] text-faint mt-0.5">
+                      {t('requestDetail.costBasis.viaDisplayName', { name: props.item?.priceDisplayName || props.item?.model || '' })}
                     </div>
                   </Show>
                 </div>

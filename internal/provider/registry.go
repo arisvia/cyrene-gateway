@@ -118,8 +118,8 @@ func IsQoder(id string) bool {
 	return id == "qoder" || id == "qoder-cn"
 }
 
-// IsSubscriptionChannel reports whether a provider bills a flat subscription
-// rather than per token.
+// IsSubscriptionChannel reports whether a channel's default auth mode bills a
+// flat subscription rather than per token.
 //
 // Every OAuth channel in the registry is a CLI or IDE product the user has
 // already paid for — Antigravity, Claude Code, Cursor, Copilot, Qoder and the
@@ -131,9 +131,46 @@ func IsQoder(id string) bool {
 // An id the registry does not know is not a subscription channel. Custom
 // api-key connections added at runtime are metered by default, and guessing
 // otherwise would mislabel real spend.
+//
+// Prefer IsSubscriptionConnection for a specific connection: this one reads the
+// registry default, and seven channels accept an api-key that is metered even
+// though the default is oauth.
 func IsSubscriptionChannel(id string) bool {
 	p, ok := GetProvider(id)
 	return ok && p.AuthType == "oauth"
+}
+
+// IsSubscriptionConnection reports whether this connection bills a flat
+// subscription rather than per token.
+//
+// The auth mode is the connection's own, not the channel's default. Seven
+// channels offer both modes — claude, codebuddy, codebuddy-cn, kimi, qoder,
+// qoder-cn and xai all default to oauth and accept an api-key — and the api-key
+// path is metered: kimi routes it to the general Moonshot endpoint rather than
+// the /coding/ one, and xai's is the pay-per-token console. Reading the registry
+// default marked that real spend as a list-price equivalent and subtracted it
+// from the spend total.
+//
+// The reverse matters too: openai defaults to api-key but accepts OAuth, which
+// routes to the ChatGPT subscription backend. Reading the default counted a
+// subscription's equivalent as money spent.
+//
+// An unknown channel is metered by default — the same safe direction as
+// IsSubscriptionChannel.
+func IsSubscriptionConnection(id, authType string) bool {
+	p, ok := GetProvider(id)
+	if !ok {
+		return false
+	}
+	switch authType {
+	case "oauth", "access_token":
+		return true
+	case "api-key":
+		return false
+	}
+	// No auth type recorded (a legacy row, or a caller that never had the
+	// connection): fall back to the channel default rather than guessing.
+	return p.AuthType == "oauth"
 }
 
 // RegistryByCategory groups providers by category with counts

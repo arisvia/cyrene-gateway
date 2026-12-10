@@ -140,6 +140,10 @@ export interface UsageStats {
   /** Non-ok outcomes, window-wide. */
   totalFailed?: number
   period?: string
+  /** Where the window totals came from: "history" (rows rescanned) or "daily"
+   *  (pre-aggregated blobs). The basis split is authoritative only for the
+   *  former; the panel uses this to explain a legacy blob's missing counts. */
+  totalsSource?: 'history' | 'daily'
   byProvider?: Record<string, UsageDimensionItem>
   byModel?: Record<string, UsageDimensionItem>
   byKey?: Record<string, UsageDimensionItem>
@@ -174,6 +178,15 @@ export interface RequestDetail {
   priceSource?: string
   /** Vendor whose rate card priced the row. */
   priceProvider?: string
+  /**
+   * How the rate card was found: `id` for a direct (provider, model) hit, or
+   * `display_name` when the upstream id was opaque and the provider's catalog
+   * label resolved it. The latter is the one that needs explaining, since the
+   * vendor it names is not the channel's own.
+   */
+  priceVia?: 'id' | 'display_name'
+  /** The catalog label a `display_name` lookup matched on. */
+  priceDisplayName?: string
   latencyMs?: number
   connectionId?: string
   endpoint?: string

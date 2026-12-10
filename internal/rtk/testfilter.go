@@ -21,10 +21,6 @@ import (
 // Matching is case-insensitive and exact on the name, because a prefix match
 // would swallow tools like "read_url" or "readme_render" that have nothing to do
 // with file contents.
-//
-// MCP tools are namespaced as "mcp__<server>__<tool>", so those spellings are
-// listed too: Claude Code and Cursor both expose the filesystem server's read
-// tools under that prefix, and a miss there is the same Edit-mismatch failure.
 var readToolNames = map[string]bool{
 	"read":                    true,
 	"read_file":               true,
@@ -44,35 +40,65 @@ var readToolNames = map[string]bool{
 	// Gemini CLI's batch reader.
 	"read_many_files": true,
 	"readmanyfiles":   true,
-	// MCP filesystem server, as namespaced by Claude Code and Cursor.
-	"mcp__filesystem__read_file":           true,
-	"mcp__filesystem__read_text_file":      true,
-	"mcp__filesystem__read_multiple_files": true,
+}
+
+// mcpReadToolSuffixes are the tool names an MCP server exposes under the
+// "mcp__<server>__<tool>" namespace whose result is a byte-exact file view.
+//
+// The server segment is not enumerated: it is whatever the operator configured
+// ("filesystem", "fs", "files", "workspace", …), and listing one literal made
+// every other server's read tool compressible — the Edit-mismatch failure this
+// exemption exists to prevent. The namespace prefix is what marks a tool as
+// MCP, so the suffix is matched against it instead.
+var mcpReadToolSuffixes = []string{
+	"read_file",
+	"read_text_file",
+	"read_multiple_files",
+	"read_media_file",
+	"view_file",
 }
 
 // isReadToolName reports whether a tool name is a byte-exact file view.
 func isReadToolName(name string) bool {
-	return readToolNames[strings.ToLower(strings.TrimSpace(name))]
+	lower := strings.ToLower(strings.TrimSpace(name))
+	if readToolNames[lower] {
+		return true
+	}
+	// Only the double-underscore namespace is MCP; a single underscore is an
+	// ordinary tool name.
+	const prefix = "mcp__"
+	if !strings.HasPrefix(lower, prefix) {
+		return false
+	}
+	rest := lower[len(prefix):]
+	sep := strings.Index(rest, "__")
+	if sep <= 0 {
+		return false
+	}
+	tool := rest[sep+len("__"):]
+	for _, suffix := range mcpReadToolSuffixes {
+		if tool == suffix {
+			return true
+		}
+	}
+	return false
 }
 
 var (
-	// pytestSummary matches pytest's terminal summary line, e.g.
-	// "===== 2 failed, 5 passed, 1 skipped in 3.21s =====".
-	pytestSummary = regexp.MustCompile(`(?m)^=+\s.*(passed|failed|error|skipped|no tests ran).*\s=+\s*$`)
 	// pytestFailuresHeader matches the start of a FAILURES or ERRORS section.
 	pytestFailuresHeader = regexp.MustCompile(`(?m)^=+\s*(FAILURES|ERRORS)\s*=+\s*$`)
 	// pytestShortSummaryHeader matches the per-test identification block, which
 	// is the only place `-q --tb=line` style runs name individual failures.
 	pytestShortSummaryHeader = regexp.MustCompile(`(?m)^=+\s*short test summary info\s*=+\s*$`)
-	// pytestKnownSection matches the banners pytest itself prints to delimit
-	// sections. Deliberately an allowlist: any other "===== something =====" line
-	// is captured stdout belonging to a failure, and treating it as a section
-	// boundary truncated the failure detail it was part of.
-	pytestKnownSection = regexp.MustCompile(`(?m)^=+\s*(test session starts|FAILURES|ERRORS|warnings summary|short test summary info)\s*=+\s*$`)
-	// pytestSessionMarker matches the header lines that only a real pytest run
-	// prints. Required by the gate so a log that merely quotes a summary banner is
-	// never mistaken for a test run.
-	pytestSessionMarker = regexp.MustCompile(`(?m)^(platform \S+ -- Python|collected \d+ items?|rootdir:|plugins:)`)
+	// pytestSessionHeader matches the second line of pytest's session banner.
+	// "platform <sys> -- Python <ver>" is printed by pytest and nothing else, so
+	// it is the one marker a CI log quoting a pytest result does not reproduce.
+	pytestSessionHeader = regexp.MustCompile(`(?m)^platform \S+ -- Python`)
+	// pytestRootdir and pytestCollected match the run-context lines. Each can
+	// appear in ordinary logs and configs on its own — "plugins: [webpack,
+	// babel]" is a webpack setting — so they only count as a pair.
+	pytestRootdir   = regexp.MustCompile(`(?m)^rootdir:`)
+	pytestCollected = regexp.MustCompile(`(?m)^collected \d+ items?`)
 )
 
 // looksLikeGoTestJSON reports whether the text is a `go test -json` stream.
@@ -85,18 +111,17 @@ func looksLikeGoTestJSON(text string) bool {
 
 // looksLikePytest reports whether the text is a real pytest run.
 //
-// A counts banner alone is not enough: application logs, `gh run view --log`
-// output and CI summaries routinely quote one, and filtering those deleted every
-// other line in the payload. A session marker or an explicit FAILURES/ERRORS or
-// short-summary banner is required.
+// The gate is deliberately hard to pass, because the cost is asymmetric: a run
+// this rejects is merely left uncompressed, while a log it accepts loses every
+// line above the first failure banner. Measured false positives that used to
+// open it — a FAILURES banner quoted by a deploy log, an RST heading, a
+// "plugins:" line next to a counts-shaped banner — all pass the stricter test
+// and are now left alone.
 func looksLikePytest(text string) bool {
-	if pytestFailuresHeader.MatchString(text) || pytestShortSummaryHeader.MatchString(text) {
+	if pytestShortSummaryHeader.MatchString(text) || pytestSessionHeader.MatchString(text) {
 		return true
 	}
-	if pytestSessionMarker.MatchString(text) && pytestSummary.MatchString(text) {
-		return true
-	}
-	return false
+	return pytestRootdir.MatchString(text) && pytestCollected.MatchString(text)
 }
 
 // looksLikeTestOutput is the gate for both filters. It is deliberately strict:
@@ -122,14 +147,23 @@ func filterGoTestJSON(text string) (string, bool) {
 	// to remove. The stream reports a test's output *before* its verdict, so
 	// everything is collected and filtered once the verdicts are known.
 	type testState struct {
-		// verdict is "fail", "pass", "skip", or "" when the stream never reported
-		// one — a timeout or an os.Exit(1) ends the package without a per-test
-		// verdict, and that test's output is the only evidence of what happened.
-		verdict string
+		// failed records that some run of this test reported a fail verdict. A
+		// test can run more than once in a single stream (-count=N, retries),
+		// and a later pass must not erase an earlier failure's evidence.
+		failed bool
+		// judged records that the stream reported at least one verdict of any
+		// kind. Without one — a timeout, an os.Exit(1), a truncated stream —
+		// the test's output is the only evidence of what happened.
+		judged  bool
 		outputs []string
 	}
 	type pkgState struct {
-		failed  bool
+		failed bool
+		// done records that the stream emitted a terminal package-level verdict.
+		// A package without one was cut short — the tool result was truncated or
+		// go test was killed — so its output is evidence rather than noise and
+		// has to survive even when no other package failed.
+		done    bool
 		tests   map[string]*testState
 		testSeq []string
 		// packageOutput is output with no Test field: panics and the final
@@ -193,7 +227,10 @@ func filterGoTestJSON(text string) (string, bool) {
 			switch rec.Action {
 			case "fail":
 				st.failed = true
+				st.done = true
 				keptAny = true
+			case "pass", "skip":
+				st.done = true
 			case "output":
 				st.packageOutput = append(st.packageOutput, rec.Output)
 			}
@@ -208,13 +245,12 @@ func filterGoTestJSON(text string) (string, bool) {
 		}
 		switch rec.Action {
 		case "fail":
-			ts.verdict = "fail"
+			ts.failed = true
+			ts.judged = true
 			st.failed = true
 			keptAny = true
-		case "pass":
-			ts.verdict = "pass"
-		case "skip":
-			ts.verdict = "skip"
+		case "pass", "skip":
+			ts.judged = true
 		case "output":
 			ts.outputs = append(ts.outputs, rec.Output)
 		}
@@ -223,6 +259,31 @@ func filterGoTestJSON(text string) (string, bool) {
 	// A build failure with no package record at all still has to reach the agent.
 	if buildFailed && !keptAny {
 		keptAny = true
+	}
+	if !keptAny {
+		// A package that never reached a terminal verdict was cut short, so its
+		// output is evidence even though nothing in it says "fail". Gating only
+		// on an explicit failure dropped a panicking package whenever some other
+		// package happened to fail, and dropped a truncated stream entirely.
+		for _, pkg := range order {
+			st := pkgs[pkg]
+			if st.failed || st.done {
+				continue
+			}
+			if len(st.packageOutput) > 0 {
+				keptAny = true
+				break
+			}
+			for _, name := range st.testSeq {
+				if len(st.tests[name].outputs) > 0 {
+					keptAny = true
+					break
+				}
+			}
+			if keptAny {
+				break
+			}
+		}
 	}
 	if !keptAny {
 		// A fully green run has nothing to preserve. Filtering it to an empty
@@ -248,7 +309,7 @@ func filterGoTestJSON(text string) (string, bool) {
 
 	for _, pkg := range order {
 		st := pkgs[pkg]
-		if !st.failed {
+		if !st.failed && st.done {
 			continue
 		}
 		sb.WriteString("FAIL ")
@@ -263,10 +324,15 @@ func filterGoTestJSON(text string) (string, bool) {
 			// timeout and an os.Exit(1) both end the package without a per-test
 			// fail record, and dropping those tests deleted the panic message,
 			// the goroutine dump and the only clue line.
-			if ts.verdict == "pass" || ts.verdict == "skip" {
+			if !ts.failed && ts.judged {
 				continue
 			}
-			if ts.verdict == "fail" {
+			if !ts.failed && len(ts.outputs) == 0 {
+				// No verdict and nothing to show: a benchmark or a bare run
+				// record. An empty INCOMPLETE header is pure noise.
+				continue
+			}
+			if ts.failed {
 				sb.WriteString("--- FAIL: ")
 			} else {
 				sb.WriteString("--- INCOMPLETE: ")
@@ -290,45 +356,41 @@ func filterGoTestJSON(text string) (string, bool) {
 //
 // The whole failure block is preserved, not just the assertion line: pytest
 // prints the local-variable dump and the captured stdout underneath the
-// assertion, and those are frequently where the actual cause is. Section
-// boundaries come from an allowlist of pytest's own banners, so a
-// "===== server boot log =====" line inside captured stdout stays part of the
-// failure it belongs to.
+// assertion, and those are frequently where the actual cause is.
+//
+// Nothing closes a section once it opens. An earlier version closed the FAILURES
+// section on any line matching the counts banner or the known-section
+// allowlist, which is wrong in both directions: captured stdout routinely
+// contains banners of its own ("===== 0 errors =====", "===== server
+// errors =====", "===== warnings summary ====="), and closing on those deleted
+// the root-cause line and the assertion location that followed them. pytest
+// prints its failure detail before the summary, so the tail is kept whole.
 func filterPytest(text string) (string, bool) {
 	if !looksLikePytest(text) {
 		return "", false
 	}
 
-	var sb strings.Builder
 	lines := strings.Split(text, "\n")
+	first := -1
+	for i, line := range lines {
+		if pytestFailuresHeader.MatchString(line) || pytestShortSummaryHeader.MatchString(line) {
+			first = i
+			break
+		}
+	}
+	if first < 0 {
+		// A green run has no failure detail to preserve, and filtering it to an
+		// empty string would make the agent think the output was truncated.
+		return "", false
+	}
 
-	keep := false
-	sawKept := false
-	for _, line := range lines {
-		switch {
-		case pytestFailuresHeader.MatchString(line), pytestShortSummaryHeader.MatchString(line):
-			keep = true
-			sawKept = true
-		case pytestSummary.MatchString(line):
-			// The final counts banner is kept exactly once and closes whatever
-			// section was open.
-			keep = false
-			sawKept = true
-		case pytestKnownSection.MatchString(line):
-			// test session starts / warnings summary carry no failure detail.
-			keep = false
+	var sb strings.Builder
+	for _, line := range lines[first:] {
+		if strings.TrimSpace(line) == "" {
 			continue
-		default:
-			if !keep {
-				continue
-			}
 		}
 		sb.WriteString(line)
 		sb.WriteString("\n")
-	}
-
-	if !sawKept {
-		return "", false
 	}
 	result := sb.String()
 	if strings.TrimSpace(result) == "" {
@@ -389,8 +451,18 @@ func normalizeControlChars(text string) string {
 // A CR immediately before a LF is a line ending (CRLF), not a redraw, and must
 // be left byte-for-byte alone. An earlier version matched `[^\n]*\r`, which
 // treated the CR of every CRLF as an overwrite and deleted the whole line's
-// content — a Windows file listing came back as an empty string. Only a CR with
-// content after it has overwritten what preceded it.
+// content — a Windows file listing came back as an empty string.
+//
+// A CR followed by nothing is not a redraw: it is the line ending of a "\r\r\n"
+// file (unix2dos run twice, some Windows writers). Discarding what preceded it
+// emptied every line, so the whole file collapsed to "" — the same class of bug
+// the CRLF fix above closed, on a rarer line ending.
+//
+// Known limit: CR-only content ("alpha,1\rbeta,2", classic-Mac endings, or CR as
+// a field separator) is indistinguishable from a redraw by this rule and still
+// collapses to its last segment. Treating it as data would break the single-line
+// redraw ("a\rb" → "b") that terminal output depends on, and such content is far
+// rarer in a tool result than redraws are.
 func resolveCarriageReturns(text string) string {
 	if !strings.Contains(text, "\r") {
 		return text
@@ -406,6 +478,11 @@ func resolveCarriageReturns(text string) string {
 		// Only a CR with content after it overwrote what preceded it; the line
 		// ending taken off above goes back so CRLF stays CRLF.
 		body = body[idx+1:]
+		if body == "" {
+			// The CR was followed by nothing but the line ending. Dropping the
+			// text before it would leave an empty line where content was.
+			continue
+		}
 		if hadCRLF {
 			body += "\r"
 		}

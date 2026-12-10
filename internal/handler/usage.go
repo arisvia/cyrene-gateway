@@ -174,6 +174,32 @@ func (s *Server) handleUsageStats(w http.ResponseWriter, r *http.Request) {
 		byProvider = history.ByProvider
 		byModel = history.ByModel
 		stats["totalsSource"] = "history"
+	} else {
+		// The basis split has to come from the rows, not the daily blob. A blob
+		// written before this feature carries no subscriptionCost/unpricedRequests
+		// key at all and decodes to 0, which the panel then reported as "$0.0000
+		// spent" on the default 7d period — the exact "unmeasured looks free"
+		// failure the split exists to prevent. History is already scanned for
+		// every period, so this costs nothing extra.
+		//
+		// Max, not replace: the blob survives history pruning, so a pruned window
+		// keeps the blob's own (possibly accurate) counts, while a legacy blob's
+		// zeros lose to the rows. Both are estimates of the same quantity and
+		// neither is additive.
+		totalSubscriptionCost = max(totalSubscriptionCost, history.SubscriptionCost)
+		totalUnpriced = max(totalUnpriced, history.UnpricedRequests)
+		for k, v := range history.ByProvider {
+			p := byProvider[k]
+			p.SubscriptionCost = max(p.SubscriptionCost, v.SubscriptionCost)
+			p.UnpricedRequests = max(p.UnpricedRequests, v.UnpricedRequests)
+			byProvider[k] = p
+		}
+		for k, v := range history.ByModel {
+			m := byModel[k]
+			m.SubscriptionCost = max(m.SubscriptionCost, v.SubscriptionCost)
+			m.UnpricedRequests = max(m.UnpricedRequests, v.UnpricedRequests)
+			byModel[k] = m
+		}
 	}
 	// For partial-day windows this is a conservative coverage warning, not an
 	// invented missing count: pruned records cannot be assigned to keys or hours.

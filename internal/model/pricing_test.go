@@ -51,8 +51,24 @@ const pricingFixture = `{
         {"input":0.1,"output":0.4,"cache_read":0.02,"tier":{"type":"context","size":32000}},
         {"input":0.2,"output":0.8,"cache_read":0.04,"tier":{"type":"context","size":256000}}]}}
   }},
+  "alibaba-cn": {"name":"Alibaba CN","models":{
+    "MiniMax/MiniMax-M4":{"id":"MiniMax/MiniMax-M4","name":"MiniMax-M4","canonical_model_id":"minimax/MiniMax-M4","cost":{"input":0.748,"output":2.9}}
+  }},
+  "minimax": {"name":"MiniMax","models":{
+    "MiniMax-M4":{"id":"MiniMax-M4","name":"MiniMax-M4","cost":{"input":0.8,"output":3.1}}
+  }},
   "zzz-reseller": {"name":"Reseller","models":{
     "gpt-5.5":{"id":"gpt-5.5","name":"GPT-5.5","cost":{"input":2,"output":12,"cache_read":0.2}}
+  }},
+  "aaa-reseller": {"name":"A Reseller","models":{
+    "claude-opus-5":{"id":"claude-opus-5","name":"Claude Opus 5","cost":{"input":9,"output":45,"cache_read":0.9}}
+  }},
+  "bbb-reseller": {"name":"B Reseller","models":{
+    "kimi-k2.6":{"id":"kimi-k2.6","name":"Kimi K2.6","canonical_model_id":"moonshotai/kimi-k2.6","cost":{"input":3,"output":12,"cache_read":0.5}},
+    "ghost-model":{"id":"ghost-model","name":"Ghost Model","canonical_model_id":"moonshotai/no-such-model","cost":{"input":7,"output":7}},
+    "malformed-canonical":{"id":"malformed-canonical","name":"Malformed Canonical","canonical_model_id":"no-slash","cost":{"input":8,"output":8}},
+    "trailing-slash":{"id":"trailing-slash","name":"Trailing Slash","canonical_model_id":"moonshotai/","cost":{"input":6,"output":6}},
+    "unpriced-canonical":{"id":"unpriced-canonical","name":"Unpriced Canonical","canonical_model_id":"anthropic/claude-no-rate","cost":{"input":4,"output":4}}
   }}
 }`
 
@@ -284,6 +300,95 @@ func TestBuildNameIndex_PrefersFirstParty(t *testing.T) {
 	}
 	if got.Provider != "openai" {
 		t.Errorf("resolved to %s, want first-party openai", got.Provider)
+	}
+}
+
+// TestBuildNameIndex_FirstPartyBeatsAlphabeticalReseller pins the tie-break
+// against a reseller that sorts first. The previous fixture only had
+// "zzz-reseller", which sorts after every vendor — so an empty or incomplete
+// firstPartyVendors still passed by pure alphabetical luck, and the regression
+// the list exists to prevent could not be detected.
+func TestBuildNameIndex_FirstPartyBeatsAlphabeticalReseller(t *testing.T) {
+	loadFixture(t)
+	// "Claude Opus 5" is published by anthropic and by aaa-reseller, which sorts
+	// before it. Only the first-party list can pick the vendor here.
+	got, ok := LookupPriceByDisplayName("Claude Opus 5")
+	if !ok {
+		t.Fatal("Claude Opus 5 failed to resolve")
+	}
+	if got.Provider != "anthropic" {
+		t.Errorf("resolved to %s, want first-party anthropic (an alphabetical tie-break would pick aaa-reseller)", got.Provider)
+	}
+}
+
+// TestLookupPriceByDisplayName_FollowsCanonical pins the hop every production
+// display name depends on, in the shape production actually takes.
+//
+// "MiniMax-M4" is published by two first-party vendors: alibaba-cn (sorts first,
+// so it wins the tie-break) and minimax. alibaba-cn's card declares
+// canonical_model_id → minimax/MiniMax-M4, and the answer has to be minimax's
+// rate, not the winner's. A test whose winner is already the canonical target
+// (moonshotai for "Kimi K2.6") passes without ever entering the hop, which is
+// how the branch went unexecuted while production depended on it.
+func TestLookupPriceByDisplayName_FollowsCanonical(t *testing.T) {
+	cat := loadFixture(t)
+	pricingMu.RLock()
+	winner := pricingByName[normalizeModelName("MiniMax-M4")]
+	pricingMu.RUnlock()
+	if winner.Provider != "alibaba-cn" {
+		t.Fatalf("fixture no longer exercises the hop: index winner is %s, want alibaba-cn", winner.Provider)
+	}
+	if winner.Canonical == "" {
+		t.Fatal("fixture no longer exercises the hop: the winner carries no canonical_model_id")
+	}
+	// The hop target must be a different card at a different rate, or a broken
+	// hop would still pass.
+	if _, hopped := resolveCanonical(cat, winner); !hopped {
+		t.Fatal("the winner's canonical target does not resolve; the hop cannot be observed")
+	}
+
+	got, ok := LookupPriceByDisplayName("MiniMax-M4")
+	if !ok {
+		t.Fatal("MiniMax-M4 failed to resolve")
+	}
+	if got.Provider != "minimax" || got.Model != "MiniMax-M4" {
+		t.Errorf("resolved to %s/%s, want minimax/MiniMax-M4", got.Provider, got.Model)
+	}
+	if !approx(got.Input, 0.8) {
+		t.Errorf("input = %v, want minimax's 0.8 (the tie-break winner's 0.748 must not survive)", got.Input)
+	}
+}
+
+// TestResolveCanonical_FallsBackWhenTargetIsUnusable pins the three ways the hop
+// can fail, each of which has to leave the caller's own card as the answer: a
+// canonical id with no slash, one ending in a slash, and one naming a target the
+// catalog does not have or prices at zero.
+func TestResolveCanonical_FallsBackWhenTargetIsUnusable(t *testing.T) {
+	cat := loadFixture(t)
+	for _, tc := range []struct {
+		model string
+		want  float64
+		why   string
+	}{
+		{"ghost-model", 7, "canonical target is absent from the catalog"},
+		{"malformed-canonical", 8, "canonical id has no slash"},
+		{"trailing-slash", 6, "canonical id ends in a slash"},
+		{"unpriced-canonical", 4, "canonical target carries no usable rate"},
+	} {
+		p, ok := cat[pricingKey("bbb-reseller", tc.model)]
+		if !ok {
+			t.Fatalf("%s missing from the fixture", tc.model)
+		}
+		if _, hopped := resolveCanonical(cat, p); hopped {
+			t.Errorf("%s: must not hop (%s)", tc.model, tc.why)
+		}
+		got, ok := LookupPriceByDisplayName(p.Name)
+		if !ok {
+			t.Fatalf("%s: display name %q failed to resolve", tc.model, p.Name)
+		}
+		if !approx(got.Input, tc.want) {
+			t.Errorf("%s: input = %v, want the card's own %v (%s)", tc.model, got.Input, tc.want, tc.why)
+		}
 	}
 }
 

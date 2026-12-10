@@ -966,6 +966,7 @@ export const enUS: TranslationDict = {
     costBasis: {
       subscription: 'Subscription channel: list-price equivalent, not spend',
       unknown: 'No rate card matched; unpriced',
+      viaDisplayName: 'Opaque upstream id; rate card matched on catalog name "{name}"',
     },
     cacheHit: 'Cache hit',
     throughput: 'Throughput',

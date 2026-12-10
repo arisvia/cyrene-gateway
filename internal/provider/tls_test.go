@@ -142,7 +142,7 @@ func TestTLSCurvePreferences_PartialOverrideKeepsValidEntries(t *testing.T) {
 }
 
 func TestTLSCurvePreferences_UnusableOverrideFallsBack(t *testing.T) {
-	for _, raw := range []string{"not-a-curve", ",,,", "   ", "x25519mlkem768"} {
+	for _, raw := range []string{"not-a-curve", ",,,", "   "} {
 		t.Run(raw, func(t *testing.T) {
 			t.Setenv(tlsCurveEnvVar, raw)
 			got := tlsCurvePreferences()
@@ -155,6 +155,41 @@ func TestTLSCurvePreferences_UnusableOverrideFallsBack(t *testing.T) {
 				t.Errorf("%q = %v, want the default %v", raw, got, defaultTLSCurves)
 			}
 		})
+	}
+}
+
+// TestTLSCurvePreferences_CanRestorePQHybrids pins that the override can undo
+// this feature's default. The env var is documented as the escape hatch for a
+// network with the opposite problem, so leaving the PQ spellings out of
+// curveNames made the one thing it exists for impossible: the value parsed to
+// nothing and fell back to the default, silently.
+func TestTLSCurvePreferences_CanRestorePQHybrids(t *testing.T) {
+	for raw, want := range map[string]tls.CurveID{
+		"x25519mlkem768":     tls.X25519MLKEM768,
+		"X25519MLKEM768":     tls.X25519MLKEM768,
+		"secp256r1mlkem768":  tls.SecP256r1MLKEM768,
+		"secp384r1mlkem1024": tls.SecP384r1MLKEM1024,
+		"mlkem1024":          tls.MLKEM1024,
+	} {
+		t.Run(raw, func(t *testing.T) {
+			t.Setenv(tlsCurveEnvVar, raw)
+			got := tlsCurvePreferences()
+			if len(got) != 1 || got[0] != want {
+				t.Errorf("%q = %v, want exactly [%v]", raw, got, want)
+			}
+		})
+	}
+}
+
+// TestTLSCurvePreferences_PQMixesWithClassical pins that a PQ override can still
+// offer classical curves alongside, which is what a network needing PQ for some
+// endpoints and not others would write.
+func TestTLSCurvePreferences_PQMixesWithClassical(t *testing.T) {
+	t.Setenv(tlsCurveEnvVar, "x25519mlkem768,x25519,p-256")
+	got := tlsCurvePreferences()
+	want := []tls.CurveID{tls.X25519MLKEM768, tls.X25519, tls.CurveP256}
+	if !slices.Equal(got, want) {
+		t.Fatalf("mixed override = %v, want %v", got, want)
 	}
 }
 

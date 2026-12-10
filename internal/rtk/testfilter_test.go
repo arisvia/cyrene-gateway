@@ -551,6 +551,10 @@ func TestFilterPytest_QuietNoTraceback(t *testing.T) {
 // TestIsReadToolName_ClientSpellings pins the names real clients send. A miss
 // here is the Edit-mismatch failure the exemption exists to prevent, so the
 // CamelCase and MCP-namespaced forms matter as much as the snake_case ones.
+//
+// The MCP server segment is deliberately not enumerated: an operator can name
+// the server anything, and listing one literal left every other server's read
+// tool compressible.
 func TestIsReadToolName_ClientSpellings(t *testing.T) {
 	for _, name := range []string{
 		"NotebookRead",    // Claude Code
@@ -559,9 +563,36 @@ func TestIsReadToolName_ClientSpellings(t *testing.T) {
 		"mcp__filesystem__read_file",
 		"mcp__filesystem__read_text_file",
 		"mcp__filesystem__read_multiple_files",
+		"mcp__filesystem__read_media_file",
+		// Other server names an operator may have configured.
+		"mcp__fs__read_file",
+		"mcp__files__read_text_file",
+		"mcp__workspace__read_multiple_files",
+		"mcp__my_server__read_file",
+		"MCP__Filesystem__Read_File",
 	} {
 		if !isReadToolName(name) {
 			t.Errorf("expected %q to be exempt", name)
+		}
+	}
+	// An MCP tool that writes, and a namespaced tool that is not a file view,
+	// must stay compressible — exempting them would silently disable compression
+	// for the largest outputs.
+	for _, name := range []string{
+		"mcp__filesystem__write_file",
+		"mcp__filesystem__edit_file",
+		"mcp__filesystem__move_file",
+		"mcp__github__search_code",
+		"mcp__fs__read_url",
+		// Not a namespace: a single underscore is an ordinary tool name.
+		"mcp_filesystem_read_file",
+		// Empty or malformed namespace segments.
+		"mcp__read_file",
+		"mcp____read_file",
+		"mcp__filesystem__",
+	} {
+		if isReadToolName(name) {
+			t.Errorf("expected %q NOT to be exempt", name)
 		}
 	}
 }
@@ -647,5 +678,179 @@ func TestNormalizeControlChars_NonCSIEscape(t *testing.T) {
 	}
 	if !strings.Contains(out, "real content") {
 		t.Errorf("content must survive, got %q", out)
+	}
+}
+
+// TestFilterPytest_InternalBannerDoesNotTruncateFailure pins the worst
+// data-loss bug this filter had: a FAILURES section was closed by any line
+// matching the counts banner or the known-section allowlist, and captured stdout
+// routinely contains banners of its own. "===== 0 errors =====",
+// "===== server errors =====" and "===== warnings summary =====" all closed the
+// section, deleting the root-cause line and the assertion location that
+// followed them — the exact evidence the filter exists to preserve.
+func TestFilterPytest_InternalBannerDoesNotTruncateFailure(t *testing.T) {
+	for _, banner := range []string{
+		"========== server errors ==========",
+		"===== 0 errors =====",
+		"===== test skipped =====",
+		"===== warnings summary =====",
+		"===== 3 passed =====",
+	} {
+		t.Run(banner, func(t *testing.T) {
+			raw := strings.Join([]string{
+				"============================= test session starts ==============================",
+				"platform win32 -- Python 3.15.0",
+				"collected 2 items",
+				"=================================== FAILURES ===================================",
+				">       assert boot() == 0",
+				"E       assert 1 == 0",
+				"captured stdout:",
+				banner,
+				"E       RuntimeError: port 8080 already in use",
+				"tests/test_a.py:42: AssertionError",
+				"========================= 1 failed, 1 passed in 1.23s ==========================",
+			}, "\n")
+
+			out, ok := filterPytest(raw)
+			if !ok {
+				t.Fatal("expected the pytest filter to apply")
+			}
+			for _, want := range []string{
+				"port 8080 already in use",
+				"tests/test_a.py:42",
+				"assert 1 == 0",
+			} {
+				if !strings.Contains(out, want) {
+					t.Errorf("lost %q to the inner banner, got:\n%s", want, out)
+				}
+			}
+		})
+	}
+}
+
+// TestLooksLikeTestOutput_RejectsLogsQuotingAFailureBanner pins the other half of
+// the gate: a FAILURES banner on its own used to open the filter, so a deploy log
+// or CI job log that quoted an old pytest result lost every line above it.
+func TestLooksLikeTestOutput_RejectsLogsQuotingAFailureBanner(t *testing.T) {
+	for name, text := range map[string]string{
+		"deploy log quoting a banner": strings.Join([]string{
+			"2026-12-10 09:00 Starting deploy",
+			"2026-12-10 09:01 Config loaded /etc/foo.yaml",
+			"2026-12-10 09:02 WARNING retrying upstream 1/3",
+			"=================================== FAILURES ===================================",
+			"old detail",
+			"========================= 1 failed, 2 passed in 1.23s =========================",
+		}, "\n"),
+		"log with a plugins setting": "plugins: [webpack, babel]\n========== 12 passed ==========\nreal log line\n",
+		"RST heading":                "Title\n=====\n\nFAILURES\n\n=====\n\nreal document body\n",
+		"single rootdir line":        "rootdir: /srv/app\nreal log line\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			if looksLikeTestOutput(text) {
+				t.Errorf("must not pass the gate: %.80q", text)
+			}
+			if _, ok := filterTestOutput(text); ok {
+				t.Errorf("must not be filtered: %.80q", text)
+			}
+		})
+	}
+}
+
+// TestFilterGoTestJSON_RepeatedTestKeepsEarlierFailure pins the -count=N / retry
+// shape: a single verdict slot let a later pass erase an earlier failure, so a
+// flaky test's first failure output vanished while the package still reported
+// FAIL.
+func TestFilterGoTestJSON_RepeatedTestKeepsEarlierFailure(t *testing.T) {
+	raw := strings.Join([]string{
+		`{"Action":"run","Package":"p","Test":"TestFlaky"}`,
+		`{"Action":"output","Package":"p","Test":"TestFlaky","Output":"    flaky_test.go:9: want 3 got 4\n"}`,
+		`{"Action":"fail","Package":"p","Test":"TestFlaky"}`,
+		`{"Action":"run","Package":"p","Test":"TestFlaky"}`,
+		`{"Action":"output","Package":"p","Test":"TestFlaky","Output":"    flaky_test.go:9: ok on retry\n"}`,
+		`{"Action":"pass","Package":"p","Test":"TestFlaky"}`,
+		`{"Action":"fail","Package":"p"}`,
+	}, "\n")
+
+	out, ok := filterGoTestJSON(raw)
+	if !ok {
+		t.Fatal("expected the filter to apply")
+	}
+	if !strings.Contains(out, "want 3 got 4") {
+		t.Errorf("the earlier failure's evidence must survive a later pass, got:\n%s", out)
+	}
+}
+
+// TestFilterGoTestJSON_TruncatedPackageKeepsOutput pins the shape a truncated
+// tool result produces: a package that produced output but never reached a
+// terminal verdict. Gating on "some package failed" dropped its panic and
+// goroutine dump whenever an unrelated package happened to fail, and dropped the
+// whole stream when none did.
+func TestFilterGoTestJSON_TruncatedPackageKeepsOutput(t *testing.T) {
+	raw := strings.Join([]string{
+		`{"Action":"run","Package":"a","Test":"TestA"}`,
+		`{"Action":"output","Package":"a","Test":"TestA","Output":"    a_test.go:5: want 3 got 4\n"}`,
+		`{"Action":"fail","Package":"a","Test":"TestA"}`,
+		`{"Action":"fail","Package":"a"}`,
+		// Package b is cut off mid-run: output, no verdict, no package record.
+		`{"Action":"run","Package":"b","Test":"TestB"}`,
+		`{"Action":"output","Package":"b","Test":"TestB","Output":"panic: runtime error: nil map write\n"}`,
+	}, "\n")
+
+	out, ok := filterGoTestJSON(raw)
+	if !ok {
+		t.Fatal("expected the filter to apply")
+	}
+	if !strings.Contains(out, "nil map write") {
+		t.Errorf("an unjudged package's panic must survive, got:\n%s", out)
+	}
+}
+
+// TestFilterGoTestJSON_TruncatedStreamAloneIsNotDropped pins the same shape with
+// no other failure anywhere: nothing in the stream says "fail", so the old gate
+// reported a green run and handed the agent an empty result.
+func TestFilterGoTestJSON_TruncatedStreamAloneIsNotDropped(t *testing.T) {
+	raw := strings.Join([]string{
+		`{"Action":"run","Package":"b","Test":"TestB"}`,
+		`{"Action":"output","Package":"b","Test":"TestB","Output":"panic: runtime error: nil map write\n"}`,
+	}, "\n")
+
+	out, ok := filterGoTestJSON(raw)
+	if !ok {
+		t.Fatal("a truncated stream with output must still be filtered, not dropped")
+	}
+	if !strings.Contains(out, "nil map write") {
+		t.Errorf("the panic must survive, got:\n%s", out)
+	}
+}
+
+// TestFilterGoTestJSON_NoVerdictAndNoOutputIsNotNoise pins that a bare run record
+// with neither a verdict nor output — a benchmark action, or a stream cut before
+// the test printed anything — does not emit an empty INCOMPLETE header.
+func TestFilterGoTestJSON_NoVerdictAndNoOutputIsNotNoise(t *testing.T) {
+	raw := strings.Join([]string{
+		`{"Action":"bench","Package":"p","Test":"BenchmarkFoo"}`,
+		`{"Action":"run","Package":"p","Test":"TestB"}`,
+		`{"Action":"output","Package":"p","Test":"TestB","Output":"    b_test.go:3: boom\n"}`,
+		`{"Action":"fail","Package":"p"}`,
+	}, "\n")
+
+	out, _ := filterGoTestJSON(raw)
+	if strings.Contains(out, "BenchmarkFoo") {
+		t.Errorf("a record with no verdict and no output must not be emitted, got:\n%s", out)
+	}
+}
+
+// TestNormalizeControlChars_CRCRLFKeepsContent pins the "\r\r\n" variant of the
+// bug the CRLF fix closed: every line became a bare CR, and discarding what
+// preceded it emptied the whole file. It applies at RTKLossless too, so it
+// broke the level whose contract is lossless-only.
+func TestNormalizeControlChars_CRCRLFKeepsContent(t *testing.T) {
+	in := "line one\r\r\nline two\r\r\nline three\r\r\n"
+	out := normalizeControlChars(in)
+	if !strings.Contains(out, "line one") || !strings.Contains(out, "line two") || !strings.Contains(out, "line three") {
+		t.Errorf("a \\r\\r\\n file must keep its content, got %q", out)
+	}
+	if strings.TrimSpace(out) == "" {
+		t.Errorf("content was lost entirely")
 	}
 }
