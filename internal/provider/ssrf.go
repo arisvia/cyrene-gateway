@@ -282,6 +282,10 @@ func newSafeTransport(allowPrivate bool, proxyURL *url.URL) *safeTransport {
 		allowPrivate: allowPrivate, proxy: proxy, routes: make(map[string]*http.Transport),
 		transport: &http.Transport{
 			ForceAttemptHTTP2: true, MaxIdleConns: 100,
+			// Restrict the offered key-share groups: the default PQ hybrid
+			// ClientHello is reset by some middleboxes, which surfaces as a
+			// flaky upstream instead of a network policy. See tls.go.
+			TLSClientConfig: tlsClientConfig(),
 			// Cloudflare, Google's frontends and the NIM gateways in front of most
 			// coding APIs idle-close inside a minute and often without a close_notify,
 			// so a socket kept longer than that comes back poisoned and the next write
