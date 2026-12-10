@@ -415,7 +415,9 @@ func TestGetUsageSummaryIndexAndSinglePassMeta(t *testing.T) {
 // rows before the window and rows belonging to other keys.
 func TestKeyTokensSince(t *testing.T) {
 	d := setupTestDB(t)
-	now := time.Now().UTC()
+	// Fixed clock: recent is now-1h, which falls outside the window during the
+	// first hour of a UTC day.
+	now := time.Date(2026, 7, 22, 12, 0, 0, 0, time.UTC)
 	dayStart := now.Truncate(24 * time.Hour)
 	recent := now.Add(-time.Hour).Format(time.RFC3339)
 	stale := dayStart.Add(-48 * time.Hour).Format(time.RFC3339)
