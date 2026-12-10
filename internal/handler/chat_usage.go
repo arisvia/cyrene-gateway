@@ -15,6 +15,24 @@ import (
 	"github.com/arisvia/cyrene-gateway/internal/usage"
 )
 
+// modelDisplayName returns the human-readable name a provider's catalog labels a
+// model id with, or "" when the catalog has no entry for it.
+//
+// This is what makes an opaque upstream id priceable: Qoder routes under
+// "qmodel_latest" and labels it "Qwen4-Max", which is a real models.dev entry.
+// The catalog read is served from the KV memory cache, so it costs no query on
+// the request path.
+func (s *Server) modelDisplayName(providerID, modelID string) string {
+	if s == nil || providerID == "" || modelID == "" {
+		return ""
+	}
+	entry := s.cachedModelEntry(providerID, modelID)
+	if entry == nil {
+		return ""
+	}
+	return entry.DisplayName
+}
+
 // recordUsage persists a usage entry to the database and publishes a real-time event.
 func (s *Server) recordUsage(uc *usageContext, u usage.Usage) {
 	if uc == nil {
@@ -85,7 +103,21 @@ func (s *Server) recordUsage(uc *usageContext, u usage.Usage) {
 	priceBasis := "unknown"
 	priceSource, priceProvider := "", ""
 	if usageKnown {
-		if price, ok := model.LookupPrice(uc.Provider, uc.Model); ok {
+		price, ok := model.LookupPrice(uc.Provider, uc.Model)
+		priceVia := "id"
+		if !ok {
+			// An opaque upstream id ("qmodel_latest") means nothing to models.dev,
+			// but the provider's catalog labels it with the real model name
+			// ("Qwen4-Max"), which is a genuine entry. Without this, every Qoder
+			// request prices as unknown.
+			if name := s.modelDisplayName(uc.Provider, uc.Model); name != "" {
+				if byName, nameOK := model.LookupPriceByDisplayName(name); nameOK {
+					price, ok, priceVia = byName, true, "display_name"
+					meta["price_display_name"] = name
+				}
+			}
+		}
+		if ok {
 			res := model.EstimateCost(price, model.CostInput{
 				PromptTokens:     u.PromptTokens,
 				CompletionTokens: u.CompletionTokens,
@@ -98,6 +130,7 @@ func (s *Server) recordUsage(uc *usageContext, u usage.Usage) {
 				priceSource, priceProvider = res.Source, res.Price.Provider
 				meta["price_source"] = res.Source
 				meta["price_provider"] = res.Price.Provider
+				meta["price_via"] = priceVia
 				if res.Tier != nil {
 					meta["price_tier_size"] = res.Tier.Size
 				}

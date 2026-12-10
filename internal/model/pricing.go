@@ -55,6 +55,10 @@ func (t PriceTier) hasAny() bool {
 type ModelPrice struct {
 	Provider string `json:"provider"`
 	Model    string `json:"model"`
+	// Name is models.dev's human-readable name for this model. It is what lets an
+	// opaque upstream id resolve: Qoder routes under "qmodel_latest" and labels it
+	// "Qwen4-Max", which is a real models.dev entry.
+	Name string `json:"name,omitempty"`
 	// Canonical is the first-party "provider/model" this entry resolves to, empty
 	// when models.dev publishes no canonical id for it.
 	Canonical string `json:"canonical,omitempty"`
@@ -83,6 +87,9 @@ var (
 	pricingMu      sync.RWMutex
 	pricingCache   map[string]ModelPrice // key: "provider\x00model", both lowercase
 	pricingByModel map[string]ModelPrice // key: lowercase model id, best provider wins
+	// pricingByName is keyed by the normalized display name, for providers that
+	// route under an opaque id and label it with the real model name.
+	pricingByName  map[string]ModelPrice
 	pricingFetched time.Time
 	pricingFetchMu sync.Mutex
 )
@@ -111,6 +118,44 @@ func buildModelIndex(cat map[string]ModelPrice) map[string]ModelPrice {
 			continue
 		}
 		key := strings.ToLower(p.Model)
+		cur, ok := idx[key]
+		if !ok {
+			idx[key] = p
+			continue
+		}
+		rankNew, nameNew := rankProvider(p)
+		rankCur, nameCur := rankProvider(cur)
+		if rankNew < rankCur || (rankNew == rankCur && nameNew < nameCur) {
+			idx[key] = p
+		}
+	}
+	return idx
+}
+
+// normalizeModelName folds a display name to its comparison form: lowercased,
+// spaces to dashes. Same normalization models_dev.go applies to names, so a name
+// that resolves metadata there resolves pricing here.
+func normalizeModelName(s string) string {
+	return strings.ReplaceAll(strings.ToLower(strings.TrimSpace(s)), " ", "-")
+}
+
+// buildNameIndex picks one rate card per display name, preferring a first-party
+// vendor and otherwise the lexicographically first provider with a usable rate.
+//
+// Unlike the metadata catalog's name resolution, this index is consulted only for
+// an exact normalized match. A containment match would let "Qwen4-Max" price
+// against "Qwen4-Max-Preview", and a plausible price for the wrong model is worse
+// than no price at all.
+func buildNameIndex(cat map[string]ModelPrice) map[string]ModelPrice {
+	idx := make(map[string]ModelPrice, len(cat))
+	for _, p := range cat {
+		if !p.known() || p.Name == "" {
+			continue
+		}
+		key := normalizeModelName(p.Name)
+		if key == "" {
+			continue
+		}
 		cur, ok := idx[key]
 		if !ok {
 			idx[key] = p
@@ -232,7 +277,7 @@ func LoadPricingCatalog(client *http.Client) (map[string]ModelPrice, time.Time, 
 	for _, pid := range providerIDs {
 		p := providers[pid]
 		for id, m := range p.Models {
-			price := ModelPrice{Provider: pid, Model: id, Canonical: m.Canonical}
+			price := ModelPrice{Provider: pid, Model: id, Name: m.Name, Canonical: m.Canonical}
 			if m.Cost != nil {
 				price.Input = m.Cost.Input
 				price.Output = m.Cost.Output
@@ -279,6 +324,7 @@ func LoadPricingCatalog(client *http.Client) (map[string]ModelPrice, time.Time, 
 	pricingMu.Lock()
 	pricingCache = catalog
 	pricingByModel = buildModelIndex(catalog)
+	pricingByName = buildNameIndex(catalog)
 	pricingFetched = fetched
 	pricingMu.Unlock()
 
@@ -406,6 +452,39 @@ func LookupPrice(provider, modelID string) (ModelPrice, bool) {
 		}
 	}
 	return ModelPrice{}, false
+}
+
+// LookupPriceByDisplayName resolves a rate card from the human-readable name a
+// provider labels an opaque id with.
+//
+// Some channels route under ids that mean nothing outside their own catalog —
+// Qoder sends "qmodel_latest", "mmodel_latest" and "kmodel_latest" — and carry the
+// real model name in their catalog's display_name. Those names are genuine
+// models.dev entries ("Qwen4-Max", "MiniMax-M4", "Kimi-K3.1-Pro"), so resolving
+// through the name is what makes such traffic priceable at all.
+//
+// The match is exact after normalization and nothing else. Containment would let
+// a name resolve against a longer one, and a plausible price for the wrong model
+// is worse than no price.
+func LookupPriceByDisplayName(displayName string) (ModelPrice, bool) {
+	key := normalizeModelName(displayName)
+	if key == "" {
+		return ModelPrice{}, false
+	}
+	pricingMu.RLock()
+	cat, byName := pricingCache, pricingByName
+	pricingMu.RUnlock()
+	if len(cat) == 0 {
+		return ModelPrice{}, false
+	}
+	p, ok := byName[key]
+	if !ok {
+		return ModelPrice{}, false
+	}
+	if canon, ok := resolveCanonical(cat, p); ok {
+		return canon, true
+	}
+	return p, p.known()
 }
 
 // channelKnownToCatalog reports whether models.dev publishes anything at all for
@@ -608,6 +687,7 @@ func SetPricingCatalogAt(catalog map[string]ModelPrice, fetchedAt time.Time) {
 	// to be rebuilt here too — otherwise the by-model fallback silently stops
 	// resolving for unmapped channels until the next network refresh.
 	pricingByModel = buildModelIndex(catalog)
+	pricingByName = buildNameIndex(catalog)
 	pricingFetched = fetchedAt
 	pricingMu.Unlock()
 }

@@ -202,6 +202,91 @@ func TestGLMPrefersFirstParty(t *testing.T) {
 	}
 }
 
+// TestLookupPriceByDisplayName pins the path that makes an opaque upstream id
+// priceable. Qoder routes under "qmodel_latest" and labels it "Qwen4-Max"; the id
+// means nothing to models.dev, the name is a real entry.
+func TestLookupPriceByDisplayName(t *testing.T) {
+	loadFixture(t)
+
+	// The ids themselves are unknown to models.dev.
+	for _, id := range []string{"qmodel_latest", "mmodel_latest", "kmodel_latest"} {
+		if _, ok := LookupPrice("qoder-cn", id); ok {
+			t.Errorf("%s: an opaque id must not resolve by itself", id)
+		}
+	}
+
+	// Names present in the fixture.
+	for _, tc := range []struct{ name, wantProv, wantModel string }{
+		{"Claude Opus 5", "anthropic", "claude-opus-5"},
+		{"GPT-5.5", "openai", "gpt-5.5"},
+		{"Gemini 2.5 Pro", "google", "gemini-2.5-pro"},
+		{"Kimi K2.6", "moonshotai", "kimi-k2.6"},
+	} {
+		got, ok := LookupPriceByDisplayName(tc.name)
+		if !ok {
+			t.Errorf("%q: no price", tc.name)
+			continue
+		}
+		if got.Provider != tc.wantProv || got.Model != tc.wantModel {
+			t.Errorf("%q resolved to %s/%s, want %s/%s", tc.name, got.Provider, got.Model, tc.wantProv, tc.wantModel)
+		}
+	}
+}
+
+// TestLookupPriceByDisplayName_Normalization pins the folding rules: case and
+// spaces are insignificant, matching how the metadata catalog compares names.
+func TestLookupPriceByDisplayName_Normalization(t *testing.T) {
+	loadFixture(t)
+	want, ok := LookupPriceByDisplayName("Claude Opus 5")
+	if !ok {
+		t.Fatal("baseline name failed to resolve")
+	}
+	for _, variant := range []string{"claude opus 5", "CLAUDE OPUS 5", "  Claude Opus 5  "} {
+		got, ok := LookupPriceByDisplayName(variant)
+		if !ok {
+			t.Errorf("%q failed to resolve", variant)
+			continue
+		}
+		if got.Provider != want.Provider || got.Model != want.Model {
+			t.Errorf("%q resolved to %s/%s, want %s/%s", variant, got.Provider, got.Model, want.Provider, want.Model)
+		}
+	}
+}
+
+// TestLookupPriceByDisplayName_ExactOnly pins that a name resolves only against
+// itself. Containment would let "GPT-5.5" price against a longer variant, and a
+// plausible price for the wrong model is worse than none.
+func TestLookupPriceByDisplayName_ExactOnly(t *testing.T) {
+	loadFixture(t)
+	for _, name := range []string{
+		"GPT-5",       // prefix of a real name
+		"GPT-5.5 Pro", // longer than a real name
+		"Claude Opus", // prefix
+		"Opus 5",      // suffix
+		"",            // empty
+		"   ",         // whitespace only
+		"no-such-model-xyz",
+	} {
+		if p, ok := LookupPriceByDisplayName(name); ok {
+			t.Errorf("%q must not resolve, got %s/%s", name, p.Provider, p.Model)
+		}
+	}
+}
+
+// TestBuildNameIndex_PrefersFirstParty pins that a name published by both a
+// vendor and a reseller resolves to the vendor.
+func TestBuildNameIndex_PrefersFirstParty(t *testing.T) {
+	loadFixture(t)
+	// "GPT-5.5" is published by openai and by zzz-reseller in the fixture.
+	got, ok := LookupPriceByDisplayName("GPT-5.5")
+	if !ok {
+		t.Fatal("GPT-5.5 failed to resolve")
+	}
+	if got.Provider != "openai" {
+		t.Errorf("resolved to %s, want first-party openai", got.Provider)
+	}
+}
+
 func TestGatewayChannelMapping(t *testing.T) {
 	loadFixture(t)
 
