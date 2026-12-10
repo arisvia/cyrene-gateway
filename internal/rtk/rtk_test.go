@@ -729,9 +729,9 @@ func TestCompressMessages_ResponsesInput(t *testing.T) {
 
 	body := map[string]any{
 		"input": []any{
-			map[string]any{"type": "function_call", "call_id": "c1", "name": "read_file", "arguments": "{}"},
+			map[string]any{"type": "function_call", "call_id": "c1", "name": "bash", "arguments": "{}"},
 			map[string]any{"type": "function_call_output", "call_id": "c1", "output": histOut},
-			map[string]any{"type": "function_call", "call_id": "c2", "name": "read_file", "arguments": "{}"},
+			map[string]any{"type": "function_call", "call_id": "c2", "name": "bash", "arguments": "{}"},
 			map[string]any{"type": "function_call_output", "call_id": "c2", "output": activeOK},
 			map[string]any{"type": "function_call_output", "call_id": "c3", "output": []any{
 				map[string]any{"type": "input_text", "text": activeErr},
@@ -753,7 +753,6 @@ func TestCompressMessages_ResponsesInput(t *testing.T) {
 	if got := in[4].(map[string]any)["output"].([]any)[0].(map[string]any)["text"].(string); got != activeErr {
 		t.Errorf("active failing function_call_output must stay intact")
 	}
-
 	// Lossless level on Responses input strips ANSI without truncating
 	ansiLines := "\x1b[32mok\x1b[0m\n\n\n" + histOut
 	losslessBody := map[string]any{
@@ -769,5 +768,23 @@ func TestCompressMessages_ResponsesInput(t *testing.T) {
 	losslessOut := losslessBody["input"].([]any)[1].(map[string]any)["output"].(string)
 	if strings.Contains(losslessOut, "\x1b[") || strings.Contains(losslessOut, "omitted") {
 		t.Errorf("lossless Responses cleanup must strip ANSI without omitting lines")
+	}
+}
+
+// TestCompressMessages_ResponsesReadToolExempt pins the read-tool exemption in
+// its own body: appending a function_call to the test above would move the
+// lastAssistantIdx turn boundary and make every earlier output historical.
+func TestCompressMessages_ResponsesReadToolExempt(t *testing.T) {
+	readOut := strings.Repeat("file line padding padding padding\n", 300)
+	body := map[string]any{
+		"input": []any{
+			map[string]any{"type": "function_call", "call_id": "r1", "name": "read_file", "arguments": "{}"},
+			map[string]any{"type": "function_call_output", "call_id": "r1", "output": readOut},
+		},
+	}
+	CompressMessages(body, true, RTKAggressive)
+	got := body["input"].([]any)[1].(map[string]any)["output"].(string)
+	if got != readOut {
+		t.Errorf("read_file output must stay byte-identical so a later Edit still matches")
 	}
 }

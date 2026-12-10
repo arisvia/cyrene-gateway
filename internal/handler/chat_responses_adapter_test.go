@@ -639,13 +639,13 @@ func TestNativeResponsesPassthrough_LosslessFailoverAndForceStream(t *testing.T)
 		longOut := strings.Repeat("tool output padding padding line\n", 120)
 		reqBody, _ := json.Marshal(map[string]any{
 			"model": id + "/m",
-			"tools": []any{map[string]any{"type": "function", "name": "read_file"}},
+			"tools": []any{map[string]any{"type": "function", "name": "bash"}},
 			"input": []any{
-				map[string]any{"type": "function_call", "call_id": "c1", "name": "read_file", "arguments": "{}"},
+				map[string]any{"type": "function_call", "call_id": "c1", "name": "bash", "arguments": "{}"},
 				map[string]any{"type": "function_call_output", "call_id": "c1", "output": longOut},
-				map[string]any{"type": "function_call", "call_id": "c2", "name": "read_file", "arguments": "{}"},
-				map[string]any{"type": "function_call", "call_id": "c3", "name": "read_file", "arguments": "{}"},
-				map[string]any{"type": "function_call", "call_id": "c4", "name": "read_file", "arguments": "{}"},
+				map[string]any{"type": "function_call", "call_id": "c2", "name": "bash", "arguments": "{}"},
+				map[string]any{"type": "function_call", "call_id": "c3", "name": "bash", "arguments": "{}"},
+				map[string]any{"type": "function_call", "call_id": "c4", "name": "bash", "arguments": "{}"},
 			},
 			"stream": false,
 		})

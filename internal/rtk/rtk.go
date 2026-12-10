@@ -62,6 +62,10 @@ func CompressMessages(body map[string]any, enabled bool, level ...string) int {
 				}
 			}
 		}
+		// Tool names are not on the result; they live on the assistant turn that
+		// requested it, keyed by call id. Resolve them up front so a read-tool
+		// result can be recognised by name.
+		readCallIDs := collectReadToolCallIDs(msgs)
 
 		for i, m := range msgs {
 			msg, ok := m.(map[string]any)
@@ -73,6 +77,14 @@ func CompressMessages(body map[string]any, enabled bool, level ...string) int {
 			// OpenAI tool message: {role:"tool", content:"string"} or content parts
 			role, _ := msg["role"].(string)
 			if role == "tool" {
+				// A file view must stay byte-identical or a later Edit cannot
+				// match it. Never compress, at any level.
+				if id, _ := msg["tool_call_id"].(string); id != "" && readCallIDs[id] {
+					continue
+				}
+				if name, _ := msg["name"].(string); isReadToolName(name) {
+					continue
+				}
 				// Preserve active errors in latest turn (e.g. error/exit code output)
 				if !isHistorical && isToolOutputError(msg["content"]) {
 					continue
@@ -116,6 +128,17 @@ func CompressMessages(body map[string]any, enabled bool, level ...string) int {
 				// Preserve active errors in the latest turn so agent can debug;
 				// historical errors can be safely compressed.
 				if isError, _ := b["is_error"].(bool); isError && !isHistorical {
+					continue
+				}
+				// Same exemption as the OpenAI shape, keyed by tool_use_id, with a
+				// name fallback: a client that trimmed history, or a proxy that
+				// dropped the assistant turn, leaves a tool_result whose id matches
+				// nothing. Compressing it then reintroduces the Edit mismatch this
+				// exemption exists to prevent.
+				if id, _ := b["tool_use_id"].(string); id != "" && readCallIDs[id] {
+					continue
+				}
+				if name, _ := b["name"].(string); isReadToolName(name) {
 					continue
 				}
 				if text, ok := b["content"].(string); ok {
@@ -178,6 +201,16 @@ func CompressMessages(body map[string]any, enabled bool, level ...string) int {
 				if !ok {
 					continue
 				}
+				// Gemini pairs a response with its call by name, not id, so the
+				// functionResponse's own name is the only handle available. Some
+				// envelopes nest it under response instead; check both so neither
+				// shape loses the exemption.
+				if name, _ := fnResp["name"].(string); isReadToolName(name) {
+					continue
+				}
+				if name, _ := resp["name"].(string); isReadToolName(name) {
+					continue
+				}
 				// Preserve active errors in latest turn for Gemini function response
 				if !isHistorical && (isToolOutputError(resp["error"]) || isToolOutputError(resp["content"]) || isToolOutputError(resp["result"])) {
 					continue
@@ -211,6 +244,9 @@ func CompressMessages(body map[string]any, enabled bool, level ...string) int {
 				}
 			}
 		}
+		// Responses carries the name on the function_call item itself, keyed by
+		// call_id, so the same id-set approach works here.
+		readCallIDs := collectReadCallIDsFromInput(input)
 
 		for i, raw := range input {
 			item, ok := raw.(map[string]any)
@@ -221,6 +257,12 @@ func CompressMessages(body map[string]any, enabled bool, level ...string) int {
 				continue
 			}
 			isHistorical := (lastAssistantIdx != -1 && i < lastAssistantIdx)
+			if id, _ := item["call_id"].(string); id != "" && readCallIDs[id] {
+				continue
+			}
+			if name, _ := item["name"].(string); isReadToolName(name) {
+				continue
+			}
 			if !isHistorical && isToolOutputError(item["output"]) {
 				continue
 			}
@@ -253,6 +295,79 @@ var (
 	ansiRegex    = regexp.MustCompile(`\x1b\[[0-9;?]*[a-zA-Z]`)
 	multiNLRegex = regexp.MustCompile(`\n{3,}`)
 )
+
+// collectReadToolCallIDs returns the set of call ids whose tool is a file view.
+//
+// Both OpenAI and Anthropic put the tool name on the assistant turn that issued
+// the call and identify the result by id only, so the two have to be joined
+// before a result can be classified. A result whose id is missing from the map
+// is treated as an ordinary tool result: exempting on a guess would silently
+// disable compression for every unknown tool.
+func collectReadToolCallIDs(msgs []any) map[string]bool {
+	out := make(map[string]bool)
+	for _, m := range msgs {
+		msg, ok := m.(map[string]any)
+		if !ok {
+			continue
+		}
+		// OpenAI: assistant.tool_calls[].function.name + .id
+		if calls, ok := msg["tool_calls"].([]any); ok {
+			for _, c := range calls {
+				call, ok := c.(map[string]any)
+				if !ok {
+					continue
+				}
+				id, _ := call["id"].(string)
+				fn, _ := call["function"].(map[string]any)
+				name, _ := fn["name"].(string)
+				if id != "" && isReadToolName(name) {
+					out[id] = true
+				}
+			}
+		}
+		// Anthropic: assistant content blocks of type tool_use carry name + id.
+		blocks, ok := msg["content"].([]any)
+		if !ok {
+			continue
+		}
+		for _, block := range blocks {
+			b, ok := block.(map[string]any)
+			if !ok {
+				continue
+			}
+			if t, _ := b["type"].(string); t != "tool_use" {
+				continue
+			}
+			id, _ := b["id"].(string)
+			name, _ := b["name"].(string)
+			if id != "" && isReadToolName(name) {
+				out[id] = true
+			}
+		}
+	}
+	return out
+}
+
+// collectReadCallIDsFromInput is collectReadToolCallIDs for the Responses shape,
+// where a function_call item carries name and call_id directly.
+func collectReadCallIDsFromInput(input []any) map[string]bool {
+	out := make(map[string]bool)
+	for _, raw := range input {
+		item, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		if t, _ := item["type"].(string); t != "function_call" {
+			continue
+		}
+		id, _ := item["call_id"].(string)
+		name, _ := item["name"].(string)
+		if id != "" && isReadToolName(name) {
+			out[id] = true
+		}
+	}
+	return out
+}
 
 // isToolOutputError detects error markers in tool outputs to prevent collapsing active failures.
 func isToolOutputError(v any) bool {
@@ -307,10 +422,16 @@ func hasErrorKeywords(str string) bool {
 }
 
 // cleanAndCompactText performs lossless pre-compression on tool result text:
-// 1. Strips terminal ANSI color and cursor escape sequences.
-// 2. Collapses redundant consecutive blank lines (\n{3,} -> \n\n).
-// 3. Compacts formatted JSON objects or arrays into dense minified JSON.
+//  1. Normalizes terminal control noise (OSC sequences, carriage-return redraws,
+//     trailing blanks) and strips ANSI color/cursor escapes.
+//  2. Collapses redundant consecutive blank lines (\n{3,} -> \n\n).
+//  3. Compacts formatted JSON objects or arrays into dense minified JSON.
 func cleanAndCompactText(text string) string {
+	// 0. Normalize OSC / carriage-return redraws / trailing blanks. A progress
+	// bar redraws one line many times; without this the discarded frames survive
+	// as separate lines that cost tokens and describe nothing.
+	text = normalizeControlChars(text)
+
 	// 1. Strip ANSI escape sequences if present
 	if strings.Contains(text, "\x1b[") {
 		text = ansiRegex.ReplaceAllString(text, "")
@@ -350,6 +471,19 @@ func compressText(text string, isHistorical bool, level string) string {
 
 	if n < minCompressSize {
 		return text
+	}
+	// Test-runner output is filtered structurally before any truncation: a
+	// failing run's assertion detail is usually in the middle of the output, so
+	// head/tail truncation is exactly the wrong tool for it. The filter keeps
+	// every failure byte and drops passing-test noise.
+	//
+	// The size check is deliberately not `len(filtered) < n`: a short failure
+	// stream can rewrite to more bytes than the raw NDJSON once the synthesized
+	// "FAIL pkg" / "--- FAIL: test" headers are added, and rejecting that would
+	// hand the text to head/tail truncation — losing the very failure detail the
+	// filter exists to protect.
+	if filtered, ok := filterTestOutput(text); ok {
+		return filtered
 	}
 
 	// Phase 1: Lossless pre-compression (ANSI strip, newline collapse, JSON compact)
