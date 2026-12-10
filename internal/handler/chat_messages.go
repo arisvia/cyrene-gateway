@@ -496,6 +496,13 @@ func (s *Server) attemptMessagesPassthrough(
 						if u.CachedTokens > 0 {
 							totalUsage.CachedTokens = u.CachedTokens
 						}
+						// Cache-creation tokens ride inside PromptTokens but bill at
+						// the cache-write rate. Dropping them here made every
+						// streamed cache-writing turn under-bill by the difference
+						// between the two rates (opus-5: $5.00 vs $6.25 per M).
+						if u.CacheWriteTokens > 0 {
+							totalUsage.CacheWriteTokens = u.CacheWriteTokens
+						}
 						totalUsage.TotalTokens = totalUsage.PromptTokens + totalUsage.CompletionTokens
 					}
 				}
@@ -624,6 +631,12 @@ func (s *Server) copyMessagesStreamNoFlusher(w http.ResponseWriter, r *http.Requ
 				}
 				if u.CompletionTokens > 0 {
 					totalUsage.CompletionTokens = u.CompletionTokens
+				}
+				if u.CachedTokens > 0 {
+					totalUsage.CachedTokens = u.CachedTokens
+				}
+				if u.CacheWriteTokens > 0 {
+					totalUsage.CacheWriteTokens = u.CacheWriteTokens
 				}
 				totalUsage.TotalTokens = totalUsage.PromptTokens + totalUsage.CompletionTokens
 			}

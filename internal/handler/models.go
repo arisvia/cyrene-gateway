@@ -611,14 +611,26 @@ func (s *Server) StartModelsDevPrefetch() {
 		return
 	}
 	hydrateModelsDevCatalog(s.DB)
-	if !model.ModelsDevCatalogExpired() {
-		return
+	hydratePricingCatalog(s.DB)
+	if model.ModelsDevCatalogExpired() {
+		s.goBackground(func() {
+			if cat := s.loadModelsDevCatalog(s.getHTTPClient(30 * time.Second)); len(cat) == 0 {
+				slog.Warn("models.dev catalog prefetch at startup returned nothing")
+			}
+		})
 	}
-	s.goBackground(func() {
-		if cat := s.loadModelsDevCatalog(s.getHTTPClient(30 * time.Second)); len(cat) == 0 {
-			slog.Warn("models.dev catalog prefetch at startup returned nothing")
-		}
-	})
+	// Rate cards come from the same api.json as the metadata catalog, but they
+	// are a separate download: the two indexes are keyed differently (provider
+	// scoped vs flat) and a pricing refresh must not be skipped because metadata
+	// happened to be warm. Without this, every request priced at $0 until some
+	// other code path fetched models.dev.
+	if model.PricingCatalogExpired() {
+		s.goBackground(func() {
+			if cat := s.loadPricingCatalog(s.getHTTPClient(60 * time.Second)); len(cat) == 0 {
+				slog.Warn("models.dev pricing catalog prefetch at startup returned nothing")
+			}
+		})
+	}
 }
 
 // hydrateModelsDevCatalog restores the persisted catalog into the process cache,
@@ -637,6 +649,42 @@ func hydrateModelsDevCatalog(database *db.DB) {
 	if entries, fetchedAt, decErr := model.DecodeModelsDevCache(raw); decErr == nil && len(entries) > 0 {
 		model.SetModelsDevCatalogAt(entries, fetchedAt)
 	}
+}
+
+// hydratePricingCatalog restores persisted rate cards into the process cache,
+// carrying their fetch stamp so the 24h TTL is not reset on every boot.
+func hydratePricingCatalog(database *db.DB) {
+	if database == nil || len(model.GetPricingCatalog()) > 0 {
+		return
+	}
+	raw, err := database.KVGet("modelsDevPricing", "cache")
+	if err != nil || raw == "" {
+		return
+	}
+	if entries, fetchedAt, decErr := model.DecodePricingCache(raw); decErr == nil && len(entries) > 0 {
+		model.SetPricingCatalogAt(entries, fetchedAt)
+	}
+}
+
+// loadPricingCatalog primes rate cards from SQLite, refreshes them from
+// models.dev when stale, and falls back to whatever memory holds. A failure here
+// leaves cost at zero rather than failing requests: pricing is an estimate, not
+// a gate.
+func (s *Server) loadPricingCatalog(client *http.Client) map[string]model.ModelPrice {
+	hydratePricingCatalog(s.DB)
+
+	catalog, fetchedAt, err := model.LoadPricingCatalog(client)
+	if err == nil && len(catalog) > 0 {
+		if data, encErr := model.EncodePricingCache(catalog, fetchedAt); encErr == nil && s.DB != nil {
+			s.DB.KVSet("modelsDevPricing", "cache", string(data))
+		}
+		return catalog
+	}
+	if err != nil {
+		slog.Warn("pricing catalog refresh failed, keeping cached rates", "error", err)
+	}
+
+	return model.GetPricingCatalog()
 }
 
 func (s *Server) loadModelsDevCatalog(client *http.Client) map[string]model.ModelsDevEntry {

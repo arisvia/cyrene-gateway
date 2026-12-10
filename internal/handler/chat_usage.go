@@ -73,6 +73,38 @@ func (s *Server) recordUsage(uc *usageContext, u usage.Usage) {
 		Status:           statusStr,
 	}
 	meta := map[string]any{}
+	// Price the request from the models.dev rate card. Only token counts the
+	// upstream actually reported are billable: the len/4 fallback above is a
+	// display estimate, and pricing it would put a fabricated number in the one
+	// column operators reconcile against a provider invoice.
+	if usageKnown {
+		if price, ok := model.LookupPrice(uc.Provider, uc.Model); ok {
+			res := model.EstimateCost(price, model.CostInput{
+				PromptTokens:     u.PromptTokens,
+				CompletionTokens: u.CompletionTokens,
+				CachedTokens:     u.CachedTokens,
+				CacheWriteTokens: u.CacheWriteTokens,
+				ReasoningTokens:  u.ReasoningTokens,
+			})
+			if res.Known {
+				entry.Cost = res.Cost
+				meta["price_source"] = res.Source
+				meta["price_provider"] = res.Price.Provider
+				if res.Tier != nil {
+					meta["price_tier_size"] = res.Tier.Size
+				}
+			} else {
+				meta["price_unknown"] = true
+			}
+		} else {
+			meta["price_unknown"] = true
+		}
+	} else {
+		meta["price_unknown"] = true
+	}
+	if u.CacheWriteTokens > 0 {
+		meta["cache_write_tokens"] = u.CacheWriteTokens
+	}
 	// Key identity rides in meta, not in the apiKey column: the column holds the
 	// secret and is the grouping key for existing rows, so overwriting it would
 	// split history. The id is stable, the name is a label that may be edited.

@@ -10,6 +10,12 @@ type Usage struct {
 	CompletionTokens int `json:"completion_tokens"`
 	TotalTokens      int `json:"total_tokens"`
 	CachedTokens     int `json:"cached_tokens,omitempty"`
+	// CacheWriteTokens is the portion of PromptTokens written to cache this turn
+	// (Anthropic cache_creation_input_tokens). It is tracked separately from
+	// CachedTokens because models.dev prices cache writes at their own rate —
+	// typically 1.25x input — so folding it into the plain input bucket
+	// overstates cost.
+	CacheWriteTokens int `json:"cache_write_tokens,omitempty"`
 	ReasoningTokens  int `json:"reasoning_tokens,omitempty"`
 	// Known indicates whether the upstream actually provided usage metadata.
 	// Zero value false preserves backward compatibility.
@@ -116,6 +122,7 @@ func ExtractFromClaude(data []byte) Usage {
 		CompletionTokens: resp.Usage.OutputTokens,
 		TotalTokens:      prompt + resp.Usage.OutputTokens,
 		CachedTokens:     resp.Usage.CacheReadInputTokens,
+		CacheWriteTokens: resp.Usage.CacheCreationInputTokens,
 		ReasoningTokens:  resp.Usage.OutputDetails.ThinkingTokens,
 		Known:            true,
 	}
@@ -157,6 +164,7 @@ func ExtractFromClaudeSSE(data []byte) Usage {
 			CompletionTokens: u.OutputTokens,
 			TotalTokens:      prompt + u.OutputTokens,
 			CachedTokens:     u.CacheReadInputTokens,
+			CacheWriteTokens: u.CacheCreationInputTokens,
 			ReasoningTokens:  u.OutputDetails.ThinkingTokens,
 			Known:            true,
 		}
@@ -169,6 +177,7 @@ func ExtractFromClaudeSSE(data []byte) Usage {
 			CompletionTokens: u.OutputTokens,
 			TotalTokens:      prompt + u.OutputTokens,
 			CachedTokens:     u.CacheReadInputTokens,
+			CacheWriteTokens: u.CacheCreationInputTokens,
 			ReasoningTokens:  u.OutputDetails.ThinkingTokens,
 			Known:            true,
 		}
