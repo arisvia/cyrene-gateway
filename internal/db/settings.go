@@ -19,7 +19,7 @@ type Settings struct {
 	RTKLevel               string `json:"rtkLevel,omitempty"`
 	CavemanLevel           string `json:"cavemanLevel,omitempty"`
 	PonytailLevel          string `json:"ponytailLevel,omitempty"`
-	// TokenSaverExclude lists providers where caveman/ponytail breaks output (9router#2767).
+	// TokenSaverExclude lists providers where caveman/ponytail breaks output.
 	TokenSaverExclude []string `json:"tokenSaverExclude,omitempty"`
 	// APIKeyRPM caps requests per API key per minute for /v1/* calls.
 	// 0 disables inbound rate limiting (default, backwards compatible).

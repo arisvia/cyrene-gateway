@@ -1,8 +1,7 @@
 package provider
 
-// Qoder chat executor logic ported from 9router (executors/qoder.js +
-// services/qoderModels.js). Handles request body construction, live model
-// config fetching, and SSE envelope unwrapping.
+// Qoder chat executor: body construction, live model config fetching, SSE envelope
+// unwrapping.
 
 import (
 	"crypto/sha256"
@@ -80,9 +79,8 @@ func qoderLookupModelConfig(rawConfigs map[string]map[string]any, modelKey strin
 	return nil
 }
 
-// QoderModelConfig returns the server-published model_config for a model key,
-// fetching the live catalog if needed. Returns nil when unavailable.
-// Supports direct key match as well as display name / alias fuzzy matching.
+// QoderModelConfig returns the server-published model_config (live fetch if needed; nil
+// when unavailable), matching by direct key or display-name/alias fuzzy match.
 func QoderModelConfig(creds QoderCosyCreds, modelKey string, client *http.Client) map[string]any {
 	entry := qoderResolveCatalog(creds, client, false)
 	if entry == nil {
@@ -181,9 +179,8 @@ func qoderSessionType(providerID string) string {
 	return "qodercli"
 }
 
-// parseQoderThinkingConfig inspects Qoder's catalog metadata for thinking capability,
-// default activation, and default effort level across both legacy `is_reasoning` and
-// newer `thinking_config` declarations (e.g. dfmodel/kmodel_latest).
+// parseQoderThinkingConfig reads thinking capability/default activation/default effort
+// from both legacy `is_reasoning` and newer `thinking_config` catalog declarations.
 func parseQoderThinkingConfig(raw map[string]any) (supportsThinking, defaultEnabled bool, defaultEffort string) {
 	if raw == nil {
 		return false, false, ""
@@ -342,8 +339,8 @@ func resolveQoderRequestParams(body, modelConfig map[string]any, maxTokens int) 
 	return params, isReasoning
 }
 
-// BuildQoderRequestBody maps an OpenAI-style request into the shape Qoder
-// expects. Returns the encoded body bytes (latin1) and the model key.
+// BuildQoderRequestBody maps an OpenAI-style request into Qoder's shape; returns
+// latin1-encoded bytes and the model key.
 func BuildQoderRequestBody(model string, body map[string]any, creds QoderCosyCreds, client *http.Client, requestID string, isRetry bool) (encodedBody []byte, qoderKey string, modelSource string, err error) {
 	qoderKey = strings.TrimPrefix(strings.TrimPrefix(model, "qoder-cn/"), "qoder/")
 
@@ -385,9 +382,8 @@ func BuildQoderRequestBody(model string, body map[string]any, creds QoderCosyCre
 	if s, ok := modelConfig["source"].(string); ok && s != "" {
 		modelSource = s
 	}
-	// Official qodercli carries model_config.source alongside X-Model-Source;
-	// omitting it causes upstream to fail route binding and fall back to an
-	// unbilled non-reasoning "auto" stub.
+	// Official qodercli carries model_config.source alongside X-Model-Source; omitting it
+	// breaks route binding and falls back to an unbilled non-reasoning "auto" stub.
 	modelConfig["source"] = modelSource
 	modelConfig["is_reasoning"] = isReasoning
 
@@ -448,8 +444,8 @@ func BuildQoderRequestBody(model string, body map[string]any, creds QoderCosyCre
 	return []byte(encoded), qoderKey, modelSource, nil
 }
 
-// qoderNormalizeMessages hoists system messages out of the array (Qoder
-// rejects system in messages) and flattens multipart content.
+// qoderNormalizeMessages hoists system messages out of the array (Qoder rejects them
+// there) and flattens multipart content.
 func qoderNormalizeMessages(body map[string]any) (messages []map[string]any, systemText string) {
 	raw, _ := body["messages"].([]any)
 	var systemParts []string
@@ -475,9 +471,9 @@ func qoderNormalizeMessages(body map[string]any) (messages []map[string]any, sys
 	return messages, strings.Join(systemParts, "\n\n")
 }
 
-// messageContentText flattens a message's content — a bare string or typed text
-// blocks — into plain text. Package-wide: Qoder's request builder and the
-// CodeBuddy WAF neutralizer both match on text, not on the inbound shape.
+// messageContentText flattens content (string or typed blocks) to plain text; shared by
+// Qoder's builder and the CodeBuddy WAF neutralizer, which match on text, not inbound
+// shape.
 func messageContentText(content any) string {
 	switch v := content.(type) {
 	case string:
@@ -495,20 +491,18 @@ func messageContentText(content any) string {
 		}
 		return strings.Join(parts, "\n")
 	case map[string]any:
-		// A single typed block sent bare (not wrapped in an array) is legal client
-		// input; take its text rather than forwarding a Go formatting dump.
+		// A bare typed block (unwrapped) is legal client input; take its text, not a Go
+		// formatting dump.
 		if t, ok := v["text"].(string); ok {
 			return t
 		}
 		return ""
 	case float64, bool:
-		// Malformed input, but it used to be forwarded in string form; flattening
-		// a scalar to "" turns a weird-but-working request into an empty-content
-		// message that upstream may reject outright.
+		// Scalars are malformed but must still be forwarded as strings; flattening to ""
+		// could turn a working request into a rejected empty message.
 		return fmt.Sprint(v)
 	default:
-		// JSON-decoded content is only ever string, array, object, number, bool or
-		// null; anything left here has no text to extract.
+		// Remaining JSON-decoded shapes have no text to extract.
 		return ""
 	}
 }
@@ -593,11 +587,9 @@ func isQoderControlFrame(s string) bool {
 		strings.HasPrefix(s, "[NOTIFICATIONS]#")
 }
 
-// UnwrapQoderSSELine processes one upstream SSE line from Qoder's
-// {statusCodeValue, body} envelope. Returns:
-//   - data: the unwrapped OpenAI chunk JSON (empty if line should be skipped)
-//   - done: true for a terminal frame; empty data means normal [DONE], while
-//     non-empty data is a protocol error that MUST be handled before completion.
+// UnwrapQoderSSELine unwraps one {statusCodeValue, body} envelope line: data is the
+// OpenAI chunk ("" = skip); done with empty data is normal [DONE], done with data is a
+// protocol error that MUST be handled before completion.
 func UnwrapQoderSSELine(line, _ string) (data string, done bool) {
 	payload, isDone, ok := translator.ParseSSEDataLineString(line)
 	if !ok {
@@ -640,9 +632,8 @@ func UnwrapQoderSSELine(line, _ string) (data string, done bool) {
 	}
 	inner := strings.TrimSpace(envelope.Body)
 
-	// Qoder upstream queueing handshake frame: {"isQueued":true,...} or code 10605.
-	// Upstream returns status 403 or 200 with an isQueued payload and then closes
-	// the socket; the handler re-issues the request after the hinted backoff.
+	// Queue handshake (isQueued / code 10605): upstream sends 403 or 200 then closes the
+	// socket; the handler re-issues after the hinted backoff.
 	if ExtractQoderQueueSignal(inner).Queued {
 		return "", false
 	}
@@ -698,8 +689,8 @@ func isQoderBillingBlock(chunk map[string]json.RawMessage) bool {
 	return pricingURL != "" || strings.Contains(lower, "insufficient") || strings.Contains(lower, "arrears")
 }
 
-// DefaultQoderQueueRetrySeconds is the backoff used when the upstream queue
-// envelope omits retryAfterSeconds.
+// DefaultQoderQueueRetrySeconds is the backoff when the queue envelope omits
+// retryAfterSeconds.
 const DefaultQoderQueueRetrySeconds = 3
 
 // QoderQueueSignal is the decoded 10605 pre-execution queue handshake.
@@ -708,17 +699,13 @@ type QoderQueueSignal struct {
 	Queued bool
 	// RetryAfterSec is the upstream-suggested wait before re-admission.
 	RetryAfterSec int
-	// ServiceUnavailable is set only by an explicit "serviceAvailable": false.
-	// Measured on production (2026-11): a plan-tier refusal on a hot model
-	// reports isQueued=true with serviceAvailable=false and queueCount=0 in
-	// the same envelope shape as real congestion — it reads as a queue but
-	// is not one, and no amount of in-request waiting dequeues it. Malformed
-	// or older envelopes that omit the key are NOT refusals: they keep the
-	// honest wait semantics.
+	// ServiceUnavailable is set only by explicit "serviceAvailable": false. Measured
+	// 2026-11: a plan-tier refusal reports isQueued=true, serviceAvailable=false,
+	// queueCount=0 in the real-queue envelope shape — waiting never dequeues it.
+	// Envelopes omitting the key are NOT refusals; they keep honest wait semantics.
 	ServiceUnavailable bool
-	// SubCode carries the upstream reason tag when present (observed:
-	// "RESOURCE_LIMIT" for plan-tier refusal). Advisory; the boolean above
-	// is what gates behavior.
+	// SubCode is the advisory upstream reason tag (observed "RESOURCE_LIMIT"); the
+	// boolean above gates behavior.
 	SubCode string
 	// QueueType carries the upstream lane tag when present (e.g. "p2", "p4").
 	QueueType string
@@ -726,15 +713,12 @@ type QoderQueueSignal struct {
 	QueueCount int
 }
 
-// PlanRefusal reports the handshake as a plan-tier refusal dressed as a
-// queue: queued, and the upstream explicitly says it will not serve this
-// account. Sleeping or re-polling on this account cannot change the answer.
+// PlanRefusal: queued but upstream explicitly refuses this account — sleeping or
+// re-polling cannot change the answer.
 func (s QoderQueueSignal) PlanRefusal() bool { return s.Queued && s.ServiceUnavailable }
 
-// ExtractQoderQueueSignal reports whether inner is a Qoder queue handshake
-// (code 10605 / isQueued: true) and decodes the fields that decide what a
-// wait could accomplish. Completion chunks carrying "choices" are never
-// treated as queue frames, so answers that merely mention isQueued pass
+// ExtractQoderQueueSignal decodes a queue handshake (code 10605 / isQueued); chunks
+// carrying "choices" are never queue frames, so answers merely mentioning isQueued pass
 // through untouched.
 func ExtractQoderQueueSignal(inner string) QoderQueueSignal {
 	if strings.Contains(inner, `"choices"`) {
@@ -746,8 +730,8 @@ func ExtractQoderQueueSignal(inner string) QoderQueueSignal {
 
 	sig := QoderQueueSignal{RetryAfterSec: DefaultQoderQueueRetrySeconds}
 
-	// The queue payload may be nested through stringified `message` fields
-	// (upstream double-encodes: {"code":"403","message":"{\"code\":\"10605\"…}"}).
+	// Upstream double-encodes: the queue payload may hide in stringified `message`
+	// fields.
 	var walk func(m map[string]any)
 	walk = func(m map[string]any) {
 		if q, ok := m["isQueued"].(bool); ok && q {
@@ -794,8 +778,8 @@ func ExtractQoderQueueSignal(inner string) QoderQueueSignal {
 	return sig
 }
 
-// ExtractQoderQueueSignalFromLine accepts either a raw SSE `data:` line or a
-// bare error body and unwraps the {statusCodeValue, body} envelope when present.
+// ExtractQoderQueueSignalFromLine accepts a raw SSE data: line or bare error body,
+// unwrapping the envelope when present.
 func ExtractQoderQueueSignalFromLine(line string) QoderQueueSignal {
 	trimmed := strings.TrimSpace(strings.TrimSuffix(line, "\r"))
 	if !strings.HasPrefix(trimmed, "data:") {

@@ -22,11 +22,9 @@ import (
 	"github.com/arisvia/cyrene-gateway/internal/usage"
 )
 
-// handleAntigravityChat handles inference requests via Google Cloud Code Assist (Antigravity).
-// It returns retryable=true when the account itself failed in a way another
-// account could survive (quota exhausted, rate limited). In that case nothing has
-// been written to w yet, so the caller may retry with the next connection. A false
-// return means the response is already complete.
+// handleAntigravityChat proxies Google Cloud Code Assist; retryable=true means an
+// account-scoped failure (quota/rate limit) with nothing written to w yet, so the caller
+// may hop connections; false means the response is complete.
 func (s *Server) handleAntigravityChat(
 	w http.ResponseWriter,
 	r *http.Request,
@@ -60,10 +58,8 @@ func (s *Server) handleAntigravityChat(
 			}
 			slog.Warn("Antigravity project discovery failed", "error", err, "connection", conn.ID)
 			if conn.Data.BaseURL == "" && providerInfo.BaseURL == "" {
-				// Account-scoped failure (throttled/revoked entitlement on THIS
-				// Google account): a sibling connection may carry a usable
-				// project. Never surface a deterministic client-facing 400 for
-				// it; let the pool walk proceed.
+				// Account-scoped entitlement failure: a sibling may carry a usable
+				// project — never a client-facing 400, let the pool walk proceed.
 				return true
 			}
 		} else {
@@ -76,7 +72,8 @@ func (s *Server) handleAntigravityChat(
 	systemInstruction = sanitizeAntigravitySystemPrompt(systemInstruction)
 
 	genConfig := map[string]any{}
-	// Gemini 4 removes external sampling params (temperature/topP); forwarding them causes 400 INVALID_ARGUMENT (9router #4802 parity)
+	// Gemini 4 removes external sampling params (temperature/topP); forwarding them
+	// causes 400 INVALID_ARGUMENT
 	if !isGemini4Model(modelInfo.Model) {
 		if req.Temperature != nil {
 			genConfig["temperature"] = *req.Temperature
@@ -164,17 +161,14 @@ func (s *Server) handleAntigravityChat(
 		genConfig["maxOutputTokens"] = 8192
 		genConfig["imageConfig"] = map[string]any{"aspectRatio": "1:1"}
 	} else if shouldInjectThinking && genConfig != nil && thinkingLevel > 0 {
-		// The level is the enum upstream advertises for the resolved model id, so
-		// a tier this build never compiled still runs at its advertised depth
-		// instead of being downgraded to medium.
+		// Use the enum upstream advertises for the resolved id so uncompiled tiers keep
+		// their advertised depth instead of dropping to medium.
 		genConfig["thinkingConfig"] = map[string]any{
 			"thinkingLevel":   thinkingLevel,
 			"includeThoughts": true,
 		}
-		// maxOutputTokens must strictly exceed the thinking budget or upstream
-		// answers 400 INVALID_ARGUMENT (9router#3981). The reservation grows with
-		// the level: the same prompt measured 592 thinking tokens at low and 2045
-		// at xhigh on gemini-4-hydrogen, so mid tiers land in between.
+		// maxOutputTokens must strictly exceed the thinking budget or upstream 400s; the
+		// reservation scales with the level.
 		minBudget := 4096
 		switch {
 		case thinkingLevel >= 100:
@@ -243,20 +237,19 @@ func (s *Server) handleAntigravityChat(
 		if r.Context().Err() != nil {
 			return false
 		}
-		// Transport failures are per-account as often as per-network; let the
-		// caller try the next account before surfacing a 502.
+		// Transport failures are often per-account, not per-network: try the next account
+		// before surfacing a 502.
 		slog.Warn("Antigravity upstream connection failed", "error", err, "connection", conn.ID)
 		return true
 	}
 	defer resp.Body.Close()
 
-	// Phase 9: On-401 retry with token refresh for OAuth connections
+	// On 401, retry once after refreshing the token
 	if resp.StatusCode == http.StatusUnauthorized && conn.Data.RefreshToken != "" {
 		errBody, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
-		// Keep the original 401 body armed: any path that does not replace resp
-		// (refresh failed, retry build/do failed) still records the real cause
-		// instead of cooling the account on an empty error body.
+		// Keep the original 401 body: refresh/retry failure paths must record the real
+		// cause, not cool the account on an empty body.
 		resp.Body = io.NopCloser(bytes.NewReader(errBody))
 		slog.Warn("Antigravity upstream returned 401, attempting token refresh and retry",
 			slog.String("provider", conn.Provider),
@@ -284,10 +277,9 @@ func (s *Server) handleAntigravityChat(
 	if resp.StatusCode != http.StatusOK {
 		respBody, _ := io.ReadAll(resp.Body)
 		provider.ApplyErrorState(conn, resp.StatusCode, string(respBody))
-		// Quota-class exhaustion is POOL-scoped on antigravity (Claude & GPT /
-		// Gemini / Gemini-4-Argon are separate windows): park only this pool's
-		// models so the account keeps serving its other pools, instead of a
-		// global 15-min RateLimitedUntil meltdown.
+		// Antigravity quota is POOL-scoped (Claude&GPT / Gemini / Gemini-4-Argon are
+		// separate windows): park only this pool's models, not a global 15-min
+		// RateLimitedUntil.
 		s.parkAntigravityQuota(conn, targetModel, modelInfo.Model, resp.StatusCode, string(respBody))
 		if s.DB != nil {
 			_ = s.DB.UpdateConnectionHealth(conn.ID, conn.Data)
@@ -329,9 +321,8 @@ func (s *Server) handleAntigravityChat(
 		}
 		s.publishRequestEvent(r, RequestEvent{Type: "request", Provider: conn.Provider, Model: modelInfo.Model, Endpoint: endpoint, Status: statusStr, LatencyMs: latencyMs})
 
-		// The account itself is out of quota or throttled: another account in the
-		// pool may still serve this request, so let the caller retry before the
-		// client sees the failure.
+		// Account-level quota/throttle: a sibling account may still serve, so retry
+		// before the client sees the failure.
 		if provider.CheckFallbackError(resp.StatusCode, string(respBody), conn.Data.BackoffLevel).ShouldFallback {
 			return true
 		}
@@ -372,8 +363,8 @@ func (s *Server) handleAntigravityChat(
 	return false
 }
 
-// defaultThinkingAgSignature is the base64-encoded dummy thought signature ("skip_thought_signature_validator")
-// officially recognized by Google Gemini and Vertex AI to bypass thought signature validation for prior turns.
+// defaultThinkingAgSignature is base64("skip_thought_signature_validator"), the dummy
+// signature Google officially accepts to bypass prior-turn thought-signature validation.
 const defaultThinkingAgSignature = "c2tpcF90aG91Z2h0X3NpZ25hdHVyZV92YWxpZGF0b3I="
 
 const (
@@ -466,11 +457,9 @@ func parseMessageContent(raw json.RawMessage) string {
 	return string(raw)
 }
 
-// contentPartsForGemini flattens an OpenAI message's content into Gemini parts,
-// carrying base64 image_url items as inlineData. Text-only flattening silently
-// dropped vision input (the model answered about images it never received) and
-// could leave an image-only turn with zero parts, which the turn normalizer
-// deletes — producing an empty-contents 400 upstream.
+// contentPartsForGemini flattens OpenAI content into Gemini parts, carrying image_url
+// base64 as inlineData — text-only flattening drops vision input and can leave zero-part
+// turns the normalizer deletes (empty-contents 400).
 func contentPartsForGemini(raw json.RawMessage) []map[string]any {
 	if len(raw) == 0 {
 		return nil
@@ -534,10 +523,8 @@ func convertOpenAIToGeminiContentsWithLookup(messages []Message, targetModel str
 	var systemParts []map[string]any
 	isGemini4 := targetModel != "" && isGemini4Model(targetModel)
 	toolCallNames := make(map[string]string)
-	// cloudcode-pa turns functionCall parts into Anthropic tool_use blocks where
-	// id is REQUIRED (missing → 400 "messages.N.content.M.tool_use.id: Field
-	// required"). OpenAI leaves tool_call_id optional, so calls without one get
-	// a synthesized id here; the matching tool turn is paired back to it.
+	// cloudcode-pa requires tool_use.id (missing → 400) while OpenAI leaves it optional,
+	// so id-less calls get a synthesized id that the matching tool turn reuses.
 	callIDsBySeq := make(map[int]string)
 	callSeq := 0
 	for _, msg := range messages {
@@ -590,8 +577,7 @@ func convertOpenAIToGeminiContentsWithLookup(messages []Message, targetModel str
 			if !ok {
 				respMap = map[string]any{"result": resp}
 			}
-			// Echo the call id so the backend can bind the tool_result back
-			// to its tool_use.
+			// Echo the call id so the backend binds tool_result back to its tool_use.
 			frBody := map[string]any{
 				"name":     fnName,
 				"response": respMap,
@@ -632,9 +618,8 @@ func convertOpenAIToGeminiContentsWithLookup(messages []Message, targetModel str
 					}
 					callSeq++
 					var args map[string]any
-					// Accept both string-encoded and object-shaped arguments so a
-					// Mistral-style body doesn't fail the whole turn's unmarshal and
-					// silently orphan its functionResponses.
+					// Accept string-encoded and object-shaped arguments so Mistral-style
+					// bodies don't orphan their functionResponses.
 					var asStr string
 					if len(tc.Function.Arguments) > 0 {
 						if err := json.Unmarshal(tc.Function.Arguments, &asStr); err == nil {
@@ -679,24 +664,18 @@ func convertOpenAIToGeminiContentsWithLookup(messages []Message, targetModel str
 	return contents, systemParts
 }
 
-// antigravityRFCGlossary matches the exact system-prompt text combinations that
-// Google's Cloud Code content screen rejects with 429 RESOURCE_EXHAUSTED even on
-// quota-healthy accounts. Controlled A/B tests (oh-my-pi#12655 @Bosaidonio,
-// @Omnividente) proved the trigger is the surface form, not the semantics:
-// removing the colon, removing <conventions> tags, or rephrasing all yield 200.
+// antigravityRFCGlossary matches the exact RFC-2119 glossary text Google's content screen
+// 429s even on quota-healthy accounts; the trigger is surface form, not semantics.
 var antigravityRFCGlossary = regexp.MustCompile(
 	`RFC 2119\s*(?:keywords\s*)?:\s*MUST,\s*REQUIRED,\s*SHOULD,\s*RECOMMENDED,\s*MAY,\s*OPTIONAL\.?`)
 
-// antigravityAliasRewrite matches the backtick-quoted alias definitions that
-// accompany the RFC glossary in coding-agent system prompts.
+// antigravityAliasRewrite matches the backtick-quoted alias definitions accompanying the
+// RFC glossary in coding-agent prompts.
 var antigravityAliasRewrite = regexp.MustCompile(
 	"`NEVER`\\s*=\\s*`MUST NOT`;\\s*`AVOID`\\s*=\\s*`SHOULD NOT`\\.?")
 
-// sanitizeAntigravitySystemPrompt rewrites known content-filter trigger patterns
-// in system instruction text before forwarding to upstream. The rewrite preserves
-// semantics (same RFC 2119 meanings) while changing the surface form that triggers
-// Google's content screen. Only systemInstruction is sanitized; user messages are
-// never modified.
+// sanitizeAntigravitySystemPrompt rewrites content-screen trigger surface forms while
+// preserving RFC 2119 semantics; only systemInstruction is touched, user messages never.
 func sanitizeAntigravitySystemPrompt(parts []map[string]any) []map[string]any {
 	for i, part := range parts {
 		text, ok := part["text"].(string)
@@ -714,10 +693,9 @@ func sanitizeAntigravitySystemPrompt(parts []map[string]any) []map[string]any {
 	return parts
 }
 
-// antigravityFinishToOpenAI maps a lowercased cloudcode-pa finishReason onto
-// the OpenAI enum that the downstream Claude adapter keys on ("length"→
-// max_tokens, "content_filter"→refusal). Passing raw gemini tokens through
-// made truncated output look like a clean end_turn/tool_use completion.
+// antigravityFinishToOpenAI maps cloudcode-pa finishReason to the OpenAI enum the Claude
+// adapter keys on ("length"→max_tokens, "content_filter"→refusal); raw gemini tokens made
+// truncation look like a clean stop.
 func antigravityFinishToOpenAI(fr string) string {
 	switch fr {
 	case "max_tokens":
@@ -729,15 +707,9 @@ func antigravityFinishToOpenAI(fr string) string {
 	}
 }
 
-// antigravityQuotaPoolID reports the upstream quota window a model draws from, as
-// the catalog snapshot states it: fetchAvailableModels.quotaInfo.resetTime. Models
-// whose current window resets at the same instant are drained by the same window,
-// and that equality is the only pool evidence a model entry carries upstream — no
-// entry names its bucket, and retrieveUserQuotaSummary lists buckets without
-// members. Verified live: the 16-model Gemini family shares one instant, the
-// Claude/GPT-OSS group another, Gemini 4 Argon a third (its own weekly window).
-// "" means the snapshot has nothing to say about the model (cold cache, or an entry
-// upstream sends no quotaInfo for) and the park then stops at what actually failed.
+// antigravityQuotaPoolID returns quotaInfo.resetTime as the pool key: equal reset
+// instants are the only upstream evidence of a shared window (no entry names its bucket);
+// "" means unknown and the park covers only what failed.
 func antigravityQuotaPoolID(models []model.ModelMetadata, targetModel string) string {
 	for _, m := range models {
 		if m.ID == targetModel {
@@ -747,22 +719,18 @@ func antigravityQuotaPoolID(models []model.ModelMetadata, targetModel string) st
 	return ""
 }
 
-// parkAntigravityQuota converts an account-wide quota park into window-scoped model
-// locks. Must be called AFTER ApplyErrorState: it clears the global
-// RateLimitedUntil, locks every model that shares the exhausted window, and returns
-// once the locks are applied (chat AND media traffic for those models is then
-// skipped by the selector; sibling windows keep serving).
+// parkAntigravityQuota must run AFTER ApplyErrorState: it clears the global
+// RateLimitedUntil and locks every model sharing the exhausted window (chat and media
+// both skip locked models; sibling windows keep serving).
 func (s *Server) parkAntigravityQuota(conn *model.ProviderConnection, poolModel, requestedModel string, status int, errorText string) bool {
-	// The media and combo walks call this for every provider, and only an
-	// Antigravity account has shared quota windows to reason about: elsewhere the
-	// account-level park ApplyErrorState already applied is the correct one.
+	// Media/combo walks call this for every provider; only antigravity has shared windows
+	// — elsewhere ApplyErrorState's account-level park is correct.
 	if conn == nil || !strings.HasPrefix(conn.Provider, "antigravity") {
 		return false
 	}
 	cooldown := provider.CheckFallbackError(status, errorText, conn.Data.BackoffLevel).Cooldown
-	// Window-scoped parking is for quota exhaustion only. An account-level TOS
-	// suspension (CooldownTOS) keeps its account-wide park instead of being
-	// downgraded to a short per-model lock that expires and re-hammers the ban.
+	// Quota exhaustion only: a TOS suspension (CooldownTOS) must keep its account-wide
+	// park, not a short per-model lock that expires and re-hammers the ban.
 	if cooldown < provider.CooldownQuota || cooldown >= provider.CooldownTOS {
 		return false
 	}
@@ -778,12 +746,9 @@ func (s *Server) parkAntigravityQuota(conn *model.ProviderConnection, poolModel,
 	return true
 }
 
-// antigravityWindowLock builds the provider-data patch that parks an exhausted
-// quota window through the existing model-lock mechanism (the credential selector
-// already skips locked models per request). The models that just failed are always
-// locked; every catalog model sharing their reset instant goes with them, so one
-// drained window neither melts down the whole account nor leaves its siblings to be
-// retried one by one. Returns nil when there is nothing to lock.
+// antigravityWindowLock builds modelLock_ provider-data entries (the selector already
+// skips locked models) for the failed models plus every catalog model sharing their reset
+// instant; nil when nothing to lock.
 func antigravityWindowLock(conn *model.ProviderConnection, pool string, models []model.ModelMetadata, failed ...string) map[string]any {
 	until := time.Now().Add(provider.CooldownQuota).UTC().Format(time.RFC3339)
 	patch := map[string]any{}
@@ -892,9 +857,8 @@ func precedingAntigravityModelParts(merged []map[string]any) []map[string]any {
 	return nil
 }
 
-// reorderAntigravityFRToCallOrder adapts the shared translator reorder to the
-// typed parts the Antigravity normalizer carries, so parallel tool results are
-// aligned with their call order on this path too (CLIProxyAPI #8578 parity).
+// reorderAntigravityFRToCallOrder adapts the shared translator reorder to typed parts so
+// parallel tool results align with call order here too.
 func reorderAntigravityFRToCallOrder(callParts, responseParts []map[string]any) []map[string]any {
 	toAny := func(in []map[string]any) []any {
 		out := make([]any, len(in))
@@ -936,11 +900,11 @@ type antigravityChunkPayload struct {
 		Candidates []antigravityCandidateItem `json:"candidates"`
 	} `json:"response"`
 	Candidates []antigravityCandidateItem `json:"candidates"`
-	// cloudcode-pa sometimes places the terminal signal at the payload root
-	// instead of inside a candidate (recorded upstream samples prove both).
+	// cloudcode-pa sometimes puts the terminal finishReason at the payload root instead
+	// of inside a candidate (both shapes observed).
 	FinishReason string `json:"finishReason"`
-	// In-band error frames arrive on an HTTP 200 SSE; ignoring them made a
-	// failed turn look like a clean empty completion.
+	// In-band error frames arrive on HTTP 200 SSE; ignoring them made failed turns look
+	// like clean empty completions.
 	Error *struct {
 		Code    int    `json:"code"`
 		Message string `json:"message"`
@@ -1038,14 +1002,13 @@ func (s *Server) proxyAntigravityStreaming(w http.ResponseWriter, r *http.Reques
 	var lastUsage usage.Usage
 	var outBuilder strings.Builder
 	var reasoningBuilder strings.Builder
-	// Monotonic tool-call slot across the whole stream: antigravity delivers each
-	// functionCall as its own complete part, often in separate SSE events. Reusing
-	// the per-event part offset would make clients (and the OpenAI→Claude stream
-	// adapter) merge parallel calls into one with concatenated arguments.
+	// Stream-wide monotonic tool-call index: each functionCall is a complete part in its
+	// own SSE event, and per-event offsets would make clients merge parallel calls into
+	// one.
 	toolCallSeq := 0
 	sawDone := false
-	// A terminal finish_reason chunk actually written to the client; suppresses
-	// the abort paths after a served end-of-turn (e.g. SAFETY refusal with zero parts).
+	// sawFinish: a terminal chunk reached the client, suppressing abort paths after a
+	// served end-of-turn (e.g. SAFETY refusal with zero parts).
 	sawFinish := false
 	ctx := r.Context()
 	for scanner.Scan() {
@@ -1099,10 +1062,9 @@ func (s *Server) proxyAntigravityStreaming(w http.ResponseWriter, r *http.Reques
 				errMsg = fmt.Sprintf("antigravity in-band error (code %d, status %s)", payload.Error.Code, payload.Error.Status)
 			}
 			if payload.Error.Status != "" && !strings.Contains(errMsg, payload.Error.Status) {
-				// Carry the RPC enum into the classified text so the quota rule
-				// (resource_exhausted → 15-min park) fires just like it does for
-				// a real non-200 body; prose alone ("exhausted (e.g. check quota)")
-				// would regress the account to a 30s transient park.
+				// Append the RPC enum so classification fires the quota rule
+				// (resource_exhausted → 15-min park); prose alone would regress to a 30s
+				// transient park.
 				errMsg += " (" + payload.Error.Status + ")"
 			}
 			errStatus := antigravityInBandStatus(payload.Error.Code, payload.Error.Status)
@@ -1156,8 +1118,9 @@ func (s *Server) proxyAntigravityStreaming(w http.ResponseWriter, r *http.Reques
 					argsBytes, _ := json.Marshal(part.FunctionCall.Args)
 					argsStr := string(argsBytes)
 					if argsStr == "null" || argsStr == "" {
-						// Zero-argument calls must stay JSON objects; "null"
-						// becomes tool_use.input:null and breaks Anthropic clients.
+						// Zero-argument calls must stay JSON objects; "null" becomes
+						// tool_use.input:null
+						// and breaks Anthropic clients.
 						argsStr = "{}"
 					}
 					toolCallsDelta = append(toolCallsDelta, map[string]any{
@@ -1242,8 +1205,8 @@ func (s *Server) proxyAntigravityStreaming(w http.ResponseWriter, r *http.Reques
 	}
 
 	if scanErr := scanner.Err(); scanErr != nil && !sawDone && !sawFinish {
-		// Stalled mid-turn: without a terminal frame the client only sees the
-		// stream stop and cannot distinguish truncation from a clean end.
+		// Stalled mid-turn without a terminal frame: the client cannot distinguish
+		// truncation from a clean end, so surface the error.
 		msg := fmt.Sprintf("antigravity stream interrupted: %v", scanErr)
 		if !headersWritten && conn != nil {
 			provider.ApplyErrorState(conn, http.StatusBadGateway, msg)
@@ -1258,10 +1221,8 @@ func (s *Server) proxyAntigravityStreaming(w http.ResponseWriter, r *http.Reques
 		return false
 	}
 	if !sawDone && !sawFinish && outBuilder.Len() == 0 && reasoningBuilder.Len() == 0 && toolCallSeq == 0 {
-		// Upstream closed after headers without a single delta and without
-		// [DONE]. A tool-only turn legitimately ends on EOF without
-		// finishReason, so emptiness — not the missing terminal frame — is
-		// the truncation signal here.
+		// Tool-only turns legitimately end on EOF without finishReason, so emptiness —
+		// not the missing terminal frame — is the truncation signal.
 		const emptyMsg = "antigravity stream produced no content before closing"
 		if !headersWritten && conn != nil {
 			provider.ApplyErrorState(conn, http.StatusBadGateway, emptyMsg)
@@ -1331,8 +1292,8 @@ func (s *Server) proxyAntigravityStreaming(w http.ResponseWriter, r *http.Reques
 	return false
 }
 
-// markAntigravityClientGone books a client-cancelled stream as 499 without
-// touching account health (parity with chat_messages.go / media_walk.go).
+// markAntigravityClientGone books a client-cancelled stream as 499 without touching
+// account health (as chat_messages.go / media_walk.go do).
 func (s *Server) markAntigravityClientGone(uc *usageContext, out, reasoning *strings.Builder) {
 	finalOutput := out.String()
 	if finalOutput == "" && reasoning.Len() > 0 {
@@ -1344,10 +1305,9 @@ func (s *Server) markAntigravityClientGone(uc *usageContext, out, reasoning *str
 	}
 }
 
-// abortAntigravityStream terminates an upstream-failed stream with an in-band
-// error chunk (the OpenAI→Claude adapters render {"error":{...}} chunks as a
-// proper Anthropic event:error) instead of a misleading [DONE], books the
-// failure status, and records account error state.
+// abortAntigravityStream ends a failed stream with an in-band {"error":{...}} chunk
+// (adapters render it as Anthropic event:error) instead of a misleading [DONE], and books
+// failure status and account error state.
 func (s *Server) abortAntigravityStream(w http.ResponseWriter, flusher http.Flusher, uc *usageContext, conn *model.ProviderConnection, poolModel string, out, reasoning *strings.Builder, lastUsage usage.Usage, message string, status int) {
 	slog.Warn("Antigravity stream aborted", slog.String("message", message), slog.Int("status", status))
 	payload, _ := json.Marshal(map[string]any{
@@ -1378,10 +1338,9 @@ func (s *Server) abortAntigravityStream(w http.ResponseWriter, flusher http.Flus
 	s.recordUsage(uc, lastUsage)
 }
 
-// antigravityInBandStatus derives an HTTP-equivalent status from an in-band
-// error frame. cloudcode-pa often carries only the RPC enum, so a
-// Code==0 RESOURCE_EXHAUSTED frame must still surface as 429 for both the
-// client-visible error type and the fallback/quota rules.
+// antigravityInBandStatus maps in-band RPC enums to HTTP status: cloudcode-pa often sends
+// only the enum, so Code==0 RESOURCE_EXHAUSTED must still surface as 429 for error typing
+// and fallback/quota rules.
 func antigravityInBandStatus(code int, status string) int {
 	if code >= 400 && code <= 599 {
 		return code
@@ -1502,10 +1461,8 @@ func (s *Server) proxyAntigravityNonStreaming(w http.ResponseWriter, r *http.Req
 		}
 	}
 
-	// Any in-band error frame fails the non-streaming turn: nothing has been
-	// written to w yet, so quota/throttle classes hand off to the sibling
-	// connection, and the rest surface honestly instead of fabricating a
-	// clean "stop" completion out of a truncated partial buffer (F21).
+	// In-band errors fail the turn before anything is written: quota/throttle classes hop
+	// to a sibling, the rest surface honestly instead of a fabricated "stop" (F21).
 	if upstreamErr != "" {
 		status := antigravityInBandStatus(upstreamErrCode, upstreamErrStatus)
 		if conn != nil {
@@ -1531,11 +1488,8 @@ func (s *Server) proxyAntigravityNonStreaming(w http.ResponseWriter, r *http.Req
 		return false
 	}
 
-	// Zero-output guard: Cloud Code sometimes answers 200 with no text, no
-	// tool call and no thought (a stalled queue or a silently dropped turn).
-	// Fabricating a clean "stop" completion out of that hides a broken account.
-	// Image turns are exempt — their payload rides parts this text extractor
-	// does not model, so "no text" is not evidence of failure there.
+	// Zero-output guard: a 200 with no text/tool/thought hides a broken account; image
+	// turns are exempt because their payload rides parts this extractor does not model.
 	if !isImage && strings.TrimSpace(fullText) == "" && strings.TrimSpace(reasoningText) == "" && len(toolCalls) == 0 {
 		connID := ""
 		if conn != nil {
@@ -1614,14 +1568,9 @@ func (s *Server) getAntigravityAvailableModels() []model.ModelMetadata {
 	return cached
 }
 
-// antigravityThinkingTiers pairs each tier suffix upstream spells in a model id
-// with the thinkingLevel enum it advertises for that id (live
-// fetchAvailableModels: -low=1, -medium=2, -high=3, -xhigh=100). Suffix and enum
-// are two names for one upstream axis, so this table only stands in when no
-// catalog entry describes the id (cold cache); whenever the catalog has the
-// model, its declared level wins and a tier this build never heard of needs no
-// code change. Note the axis has gaps: "-tiered" is a variant, not a thinking
-// level, and upstream rejects thinkingLevel "tiered" outright with a 400.
+// antigravityThinkingTiers maps tier suffixes to upstream thinkingLevel enums (low=1,
+// medium=2, high=3, xhigh=100); a cold-cache stand-in only — the catalog's declared level
+// wins, and "-tiered" is a variant upstream 400s, not a level.
 var antigravityThinkingTiers = []struct {
 	name  string
 	level int
@@ -1632,8 +1581,8 @@ var antigravityThinkingTiers = []struct {
 	{"xhigh", 100},
 }
 
-// defaultAntigravityThinkingLevel is the mid tier — what upstream's own client
-// runs when the caller expresses no reasoning preference.
+// defaultAntigravityThinkingLevel is the mid tier upstream's own client uses when no
+// reasoning preference is expressed.
 const defaultAntigravityThinkingLevel = 2
 
 func antigravityTierByName(name string) (int, bool) {
@@ -1654,14 +1603,10 @@ func antigravityTierName(level int) (string, bool) {
 	return "", false
 }
 
-// antigravityGoogleEngine reports whether a catalog entry is served by Google's own
-// Gemini API surface — the one whose generateContent schema owns thinkingConfig and
-// Google Search grounding. Upstream says so directly in apiProvider
-// (API_PROVIDER_GOOGLE_GEMINI, versus API_PROVIDER_ANTHROPIC_VERTEX and
-// API_PROVIDER_OPENAI_VERTEX for the third-party rows on the same account), so this
-// does not assume Google keeps naming its models gemini-*. With a cold catalog the
-// id prefix is the only hint left, which is also when the reasoning depth falls back
-// to the tier suffix.
+// antigravityGoogleEngine reports whether the entry runs on Google's own Gemini surface
+// (the one owning thinkingConfig), keyed on upstream's apiProvider (GOOGLE_GEMINI vs
+// ANTHROPIC_VERTEX/OPENAI_VERTEX); the gemini- prefix is only the cold-catalog fallback
+// hint.
 func antigravityGoogleEngine(apiProvider, id string) bool {
 	if apiProvider != "" {
 		return strings.Contains(strings.ToUpper(apiProvider), "GOOGLE")
@@ -1669,8 +1614,8 @@ func antigravityGoogleEngine(apiProvider, id string) bool {
 	return strings.HasPrefix(strings.ToLower(id), "gemini-")
 }
 
-// splitAntigravityTier peels a known tier suffix off a model id:
-// "gemini-4-hydrogen-xhigh" -> ("gemini-4-hydrogen", 100, true).
+// splitAntigravityTier peels a known tier suffix: "gemini-4-hydrogen-xhigh" ->
+// ("gemini-4-hydrogen", 100, true).
 func splitAntigravityTier(id string) (string, int, bool) {
 	i := strings.LastIndex(id, "-")
 	if i <= 0 {
@@ -1693,8 +1638,8 @@ func antigravityEffortLevel(effort string) (int, bool) {
 	}
 }
 
-// extractAntigravityFallbackEffort inspects raw request payloads for Anthropic `thinking`
-// or Gemini `thinkingConfig` when standard OpenAI `reasoning_effort` is absent.
+// extractAntigravityFallbackEffort reads Anthropic `thinking` / Gemini `thinkingConfig`
+// from the raw body when OpenAI `reasoning_effort` is absent.
 func extractAntigravityFallbackEffort(rawBody []byte) string {
 	if len(rawBody) == 0 {
 		return ""
@@ -1768,10 +1713,8 @@ func extractAntigravityFallbackEffort(rawBody []byte) string {
 	return ""
 }
 
-// resolveAntigravityModel maps a requested model plus reasoning_effort onto the
-// upstream model id to call and the thinkingLevel to request from it. Tiers come
-// from the live catalog, so upstream renaming a tier or adding a new depth needs
-// no code change here.
+// resolveAntigravityModel maps model + reasoning_effort to the upstream id and
+// thinkingLevel, using live-catalog tiers so upstream tier changes need no code change.
 func resolveAntigravityModel(
 	rawModel string,
 	reasoningEffort string,
@@ -1792,8 +1735,8 @@ func resolveAntigravityModel(
 
 	effort := strings.ToLower(strings.TrimSpace(reasoningEffort))
 
-	// A tier baked into the model id outranks a generic reasoning_effort: the
-	// caller named that exact model.
+	// A tier baked into the id outranks generic reasoning_effort: the caller named that
+	// exact model.
 	base, ownLevel := cleanModel, 0
 	if b, level, ok := splitAntigravityTier(cleanModel); ok {
 		base, ownLevel = b, level
@@ -1835,9 +1778,8 @@ func resolveAntigravityModel(
 		chosen, _ = antigravityEffortLevel(effort)
 	}
 
-	// 1. The id as given, then the effort spelled as a catalog suffix (this is
-	//    what routes tiers absent from the table above), then the effort
-	//    normalized to its enum name.
+	// 1. Exact id, then effort as a catalog suffix (routes tiers absent from the
+	//    table), then effort normalized to its enum name.
 	switch {
 	case exists(cleanModel):
 		targetModel = cleanModel
@@ -1850,9 +1792,8 @@ func resolveAntigravityModel(
 		}
 	}
 
-	// 2. Nothing matched: take the family sibling whose declared level sits
-	//    closest to the mid tier (the cheaper one wins ties, then id so the
-	//    choice never depends on map order).
+	// 2. No match: nearest family sibling to the mid tier; cheaper level wins ties,
+	//    then id, so map order never decides.
 	if targetModel == "" && len(availMap) > 0 {
 		type sibling struct {
 			id    string
@@ -1885,7 +1826,7 @@ func resolveAntigravityModel(
 		}
 	}
 
-	// 3. Catalog miss (cold cache or retired family): keep the caller's spelling,
+	// 3. Catalog miss (cold cache/retired family): keep the caller's spelling,
 	//    defaulting to the mid tier when nothing was expressed.
 	if targetModel == "" {
 		if chosen == 0 {
@@ -1893,8 +1834,8 @@ func resolveAntigravityModel(
 		}
 		name, _ := antigravityTierName(chosen)
 		if name == "" {
-			// An effort outside the enum vocabulary: append it verbatim so a
-			// future tier still reaches upstream as the suffix it advertises.
+			// Unknown effort vocabulary: append verbatim so a future tier still reaches
+			// upstream as its advertised suffix.
 			name = effort
 		}
 		if name != "" && !strings.HasSuffix(cleanModel, "-"+name) {
@@ -1904,8 +1845,8 @@ func resolveAntigravityModel(
 		}
 	}
 
-	// The depth to request comes from the catalog entry for the resolved id; the
-	// suffix table is only the cold-cache stand-in.
+	// Depth comes from the resolved id's catalog entry; the suffix table is only the
+	// cold-cache stand-in.
 	if meta, ok := availMap[targetModel]; ok {
 		thinkingLevel = meta.ThinkingLevel
 	}
@@ -1915,10 +1856,9 @@ func resolveAntigravityModel(
 		}
 	}
 
-	// Only models served by Google's own Gemini surface take thinkingConfig; the
-	// Claude and GPT-OSS rows on the same account must never receive it. The catalog
-	// states that surface per model, so the decision is not a guess about Google's
-	// naming. "reasoning" is upstream's own supportsThinking flag.
+	// thinkingConfig only for Google's own Gemini surface — Claude/GPT-OSS rows on the
+	// same account must never receive it; "reasoning" is upstream's supportsThinking
+	// flag.
 	if thinkingLevel > 0 {
 		if meta, known := availMap[targetModel]; known {
 			shouldInjectThinking = antigravityGoogleEngine(meta.APIProvider, targetModel) &&

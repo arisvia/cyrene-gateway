@@ -11,9 +11,8 @@ import { fetchModelDisplayNameMap, resolveModelDisplayName, canonicalModelId } f
 import { clientDisplayName } from '@/lib/clients'
 import { useUrlState } from '@/lib/urlState'
 
-// Cost tracking is live: recordUsage prices each request from the models.dev
-// rate card. A window whose rows were all unpriced shows an em dash rather than
-// $0.00 — the tokens were never measured, and a zero would claim they were free.
+// Unpriced windows show an em dash, not $0.00: the cost was never measured,
+// and a zero would claim the traffic was free.
 import type { RequestDetail, LiveUsageEvent, UsageDimensionItem } from '@/types/domain'
 
 // One gateway request emits several events (accepted → routing → streaming →
@@ -45,10 +44,8 @@ const Usage: Component = () => {
   let es: EventSource | null = null
   let refreshTimer: number | null = null
 
-  // A busy gateway emits many events per second. Coalesce them into one refresh
-  // and skip work the user cannot see: hidden tab, the overview tab (which never
-  // renders the details table), or paging through history (reloading page N>1
-  // under the cursor would yank rows away mid-read).
+  // Coalesce event bursts into one refresh and skip invisible work: hidden tab,
+  // overview tab (no details table), or history page N>1 (would yank rows mid-read).
   function shouldReloadDetails(): boolean {
     if (subTab() !== 'details') return false
     return (store.requestDetailsPagination().page || 1) <= 1
@@ -71,8 +68,7 @@ const Usage: Component = () => {
     setHoveredPoint(null)
     return store.loadUsage(period())
   }
-  // Returning to a hidden tab would otherwise show stale numbers until the next
-  // event lands, which can be minutes on an idle gateway.
+  // Refresh on tab return; an idle gateway may emit no event for minutes.
   function onVisible() {
     if (document.hidden) return
     if (refreshTimer !== null) {
@@ -85,8 +81,8 @@ const Usage: Component = () => {
     }
   }
 
-  // Details refreshes are skipped while the overview tab is showing, so entering
-  // the details tab must fetch a fresh page instead of rendering a stale one.
+  // Details refreshes are skipped on the overview tab, so entering details must fetch
+  // fresh.
   function selectSubTab(next: 'overview' | 'details') {
     if (next === 'details' && subTab() !== 'details') {
       store.loadRequestDetails(1, 10)
@@ -96,8 +92,8 @@ const Usage: Component = () => {
 
   onMount(() => {
     load()
-    // The key dimension resolves labels against the live key list, so it must be
-    // present even when the user never visited the keys page in this session.
+    // The key dimension resolves labels against the live key list; load it even
+    // if the keys page was never visited this session.
     if (store.apiKeys().length === 0) void store.loadKeys()
     document.addEventListener('visibilitychange', onVisible)
     store.loadRequestDetails(1, 10).then(() => {
@@ -147,9 +143,8 @@ const Usage: Component = () => {
               const withoutCurrent = list.filter(item => (item.requestId || `${item.provider || ''}:${item.model || ''}`) !== key)
               return [d, ...withoutCurrent].slice(0, 24)
             })
-            // One request emits accepted → routing → streaming → completed. Keep a
-            // single row per request and update it in place so the list does not
-            // churn through 30 DOM rows for every stage of every request.
+            // One row per request, updated in place across its accepted → completed
+            // stages.
             setLiveEvents(list => {
               const key = eventKey(d)
               const withoutCurrent = list.filter(item => eventKey(item) !== key)
@@ -198,11 +193,9 @@ const Usage: Component = () => {
     if (len <= 31) return 5     // 30d：每隔 5 天展示（首尾必显）
     return 10                   // 60d+：每隔 10 天展示
   })
-  // Window-wide cache hit rate. Derived from the totals rather than summed over
-  // the dimension maps: a rate is only correct per prompt-token base, and adding
-  // per-dimension percentages together would not be.
-  // Reset is destructive and irreversible, so it lives behind a modal that
-  // states the record count being deleted rather than firing from a toolbar.
+  // Window-wide cache hit rate comes from the totals: summing per-dimension
+  // percentages would be wrong (rates are per prompt-token base).
+  // Reset is destructive and irreversible; the modal states the record count.
   const [resetOpen, setResetOpen] = createSignal(false)
   const [resetting, setResetting] = createSignal(false)
 
@@ -233,19 +226,11 @@ const Usage: Component = () => {
     return (cached / prompt) * 100
   })
 
-  // The KPI tile shows what was actually spent. A subscription channel's
-  // list-price equivalent is a comparison figure, not money out, so it is
-  // subtracted here and reported separately — a total that mixes the two is
-  // neither a spend figure nor a comparison figure.
-  //
-  // Three windows must not print a bare "$0.0000", which reads as "this was
-  // free" when it means something else:
-  //   - nothing priced at all (unpriced rows, or no requests): an em dash;
-  //   - every row a subscription equivalent: the tilde form the breakdown rows
-  //     already use, so one page does not show $0.0000 and ~$2.25 for the same
-  //     condition;
-  //   - an empty window: an em dash, because a total of zero over zero requests
-  //     is not a measurement.
+  // The KPI shows actual spend: subscription list-price equivalents are subtracted
+  // and reported separately. Never print a bare "$0.0000":
+  //   - nothing priced (unpriced rows or no requests): em dash;
+  //   - all subscription equivalent: tilde form, matching the breakdown rows;
+  //   - empty window: em dash — zero over zero requests is not a measurement.
   const costKpi = createMemo(() => {
     const total = store.usageStats.totalCost ?? 0
     const sub = store.usageStats.totalSubscriptionCost ?? 0
@@ -266,10 +251,8 @@ const Usage: Component = () => {
     return parts.join(' · ')
   })
 
-  // A bucket that was never priced shows an em dash, not $0.00: zero would
-  // claim the traffic was free when it was simply unmeasured. A bucket whose
-  // cost is entirely a subscription equivalent shows the figure with a tilde —
-  // it is what the tokens would have cost at list price, not money spent.
+  // Unpriced bucket: em dash, not $0.00. Entirely subscription-equivalent bucket:
+  // tilde figure — list-price equivalent, not money spent.
   function breakdownCostText(item: { cost: number; subscriptionCost: number; unpricedRequests: number; requests?: number }): string {
     if (item.cost === 0) return item.unpricedRequests > 0 || (item.requests ?? 1) === 0 ? '—' : fmtCost(0)
     const metered = item.cost - item.subscriptionCost
@@ -278,8 +261,8 @@ const Usage: Component = () => {
 
   const kpis = createMemo(() => {
     const rate = cacheHitRate()
-    // Four tiles on the 4-column grid. Input and output share one tile because
-    // five tiles wrap, pushing cost onto a second row and breaking the strip.
+    // Four tiles fit the 4-column grid; input/output share one tile so cost stays on one
+    // row.
     return [
       { label: t('usage.totalRequests'), value: fmtNum(store.usageStats.totalRequests ?? 0) },
       {
@@ -297,9 +280,7 @@ const Usage: Component = () => {
   type BreakdownDimension = 'provider' | 'model' | 'key' | 'endpoint' | 'client'
 
   const [dimension, setDimension] = useUrlState('dim', 'provider', (v): v is BreakdownDimension => ['provider', 'model', 'key', 'endpoint', 'client'].includes(v))
-  // Rows are ordered by request volume; the columns carry every other number.
-  // A metric picker only ever showed one cell of a dimension x metric grid, so
-  // comparing two providers meant flipping it back and forth.
+  // Rows ordered by request volume; columns carry every other number.
 
   const breakdownItems = createMemo(() => {
     const stats = store.usageStats
@@ -322,9 +303,8 @@ const Usage: Component = () => {
       } else if (dim === 'key' && key === 'default') {
         displayName = t('usage.defaultKeyLabel')
       } else if (dim === 'key') {
-        // Resolve against the live key list, not the name snapshot stored with
-        // each row: a snapshot goes stale the moment the key is renamed. The
-        // snapshot is only a fallback for keys deleted since the request.
+        // Resolve against the live key list; the stored name snapshot goes stale on
+        // rename and only serves as a fallback for keys deleted since the request.
         const live = store.apiKeys().find(k => k.id === key)
         keyDeleted = !live && key !== 'default'
         if (live) {
@@ -344,8 +324,7 @@ const Usage: Component = () => {
       const failed = v.failed || 0
       const cachedTokens = v.cachedTokens || 0
 
-      // Cache hit rate is prompt-side by definition: the cached share of the
-      // context that was sent, not of the generated output.
+      // Cache hit rate is prompt-side: cached share of the sent context, not the output.
       const cacheRate = promptTokens > 0 ? (cachedTokens / promptTokens) * 100 : null
       const successRate = requests > 0 ? ((requests - failed) / requests) * 100 : null
 
@@ -363,8 +342,7 @@ const Usage: Component = () => {
         cost: v.cost || 0,
         subscriptionCost: v.subscriptionCost || 0,
         unpricedRequests: v.unpricedRequests || 0,
-        // Versions observed for this client, most frequent first. Shown under
-        // the name so a dozen patch releases do not become a dozen rows.
+        // Versions observed for this client, most frequent first; shown under the name.
         versions: dim === 'client'
           ? Object.entries(stats.clientVersions?.[key] || {}).sort((a, b) => b[1] - a[1]).map(([ver]) => ver)
           : [],
@@ -541,7 +519,7 @@ const Usage: Component = () => {
                 <div class="border-b border-subtle w-full" />
               </div>
 
-              {/* 柱状主体：固定高度，flex-col 撑满，绝对防止子级高度崩塌 */}
+              {/* 柱状主体：固定高度 flex-col 撑满，防止子级高度崩塌 */}
               <div
                 class="relative z-10 h-36 w-full flex items-stretch gap-1 sm:gap-1.5"
                 onMouseLeave={() => setHoveredPoint(null)}
@@ -644,8 +622,7 @@ const Usage: Component = () => {
             <Show when={!loading()} fallback={<Show when={!store.loadErrors.usage}><Skeleton class="h-48 w-full" /></Show>}>
               <Show when={breakdownItems().length > 0} fallback={<Empty message={t('common.noData')} />}>
                 <div class="flex-1 overflow-y-auto max-h-[320px]">
-                  {/* Header labels the columns once; the volume bar stays because
-                      relative magnitude is what a table alone cannot convey. */}
+                  {/* Header labels columns once; the volume bar conveys relative magnitude. */}
                   <div class="grid grid-cols-[minmax(0,1fr)_4.5rem_4.5rem_4rem_4rem] gap-x-3 px-2.5 pb-1.5 text-[10px] text-faint">
                     <span>{dimensionLabel()}</span>
                     <span class="text-right">{t('usage.metrics.requests')}</span>
@@ -674,8 +651,7 @@ ${t('usage.metrics.cost')}: ${breakdownCostText(item)}`}
                             <span class="truncate font-medium text-[11px]" title={item.displayName}>
                               {item.displayName}
                             </span>
-                            {/* Historical rows outlive the key they belong to; say
-                                so rather than showing a label that looks current. */}
+                            {/* Historical rows outlive their key; mark deleted keys explicitly. */}
                             <Show when={item.keyDeleted}>
                               <Badge tone="gray" class="text-[9px] px-1 py-0 shrink-0">
                                 {t('usage.keyDeleted')}
@@ -749,8 +725,7 @@ ${t('usage.metrics.cost')}: ${breakdownCostText(item)}`}
                 <For each={liveEvents()}>
                   {e => (
                     <div class="flex flex-col gap-1.5 py-2 px-2.5 rounded-lg border border-subtle/50 bg-surface-inset/30 hover:bg-hover transition-colors">
-                      {/* Fixed badge/latency columns keep both edges aligned no matter
-                          how long the model id or status text is. */}
+                      {/* Fixed badge/latency columns keep both edges aligned regardless of text length. */}
                       <div class="grid grid-cols-[auto_minmax(0,1fr)_3.75rem_4rem] items-center gap-x-2 text-xs">
                         <span class="text-faint font-mono text-[10px] whitespace-nowrap">{fmtTime(e.timestamp, timeUnits())}</span>
                         <div class="flex items-baseline gap-1 min-w-0 overflow-hidden" title={canonicalModelId(e.model, e.provider) || e.endpoint || '-'}>

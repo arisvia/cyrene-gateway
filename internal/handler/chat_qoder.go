@@ -1,7 +1,6 @@
 package handler
 
-// Qoder chat handler: COSY-signed requests to api3.qoder.sh with SSE
-// envelope unwrapping. Ported from 9router executors/qoder.js.
+// Qoder chat handler: COSY-signed requests to api3.qoder.sh with SSE envelope unwrapping.
 
 import (
 	"bufio"
@@ -25,24 +24,22 @@ import (
 	"github.com/arisvia/cyrene-gateway/internal/usage"
 )
 
-// qoderPeekedBody rejoins a peeked SSE line (and any read-ahead bytes) with the
-// live upstream body so downstream parsers see the byte stream unchanged.
+// qoderPeekedBody rejoins peeked SSE bytes with the live upstream body so downstream
+// parsers see the stream unchanged.
 type qoderPeekedBody struct {
 	io.Reader
 	io.Closer
 }
 
-// qoderQueueWaitBudget caps how long one request will sit inside Qoder's upstream
-// queue before the gateway gives up on it. It also bounds how long a queued account
-// stays parked for that model, so a parked account can never outlive the patience of
-// the request that parked it.
+// qoderQueueWaitBudget caps in-queue waiting per request and also bounds the model park,
+// so a parked account never outlives the patience of the request that parked it.
 var (
 	qoderQueueWaitBudget  = 10 * time.Minute
 	qoderMaxQueueAttempts = 40
 )
 
-// qoderCOSYBodySoftLimitBytes warns when encoded COSY payloads grow large enough
-// to trigger upstream HTTP 500 body-size rejections.
+// qoderCOSYBodySoftLimitBytes warns before encoded COSY payloads hit upstream HTTP 500
+// body-size rejections.
 const qoderCOSYBodySoftLimitBytes = 240 * 1024
 
 func formatQoderQueueMeta(sig provider.QoderQueueSignal) string {
@@ -59,26 +56,15 @@ func formatQoderQueueMeta(sig provider.QoderQueueSignal) string {
 	return strings.Join(parts, ", ")
 }
 
-// qoderQueueYieldAfterSec is the suggested upstream wait from which a queued Qoder
-// account stops being worth sleeping on. The observed waits split cleanly: 1 s is
-// admission control on a busy-but-moving pool, while 28–300 s is a real queue
-// (measured over one 54-minute window: 453 queue events, p50 wait 43.5 s, max
-// 301.9 s, zero completions on the Intl account).
+// qoderQueueYieldAfterSec splits observed waits: ~1s is admission control on a moving
+// pool, 28–300s is a real queue.
 const qoderQueueYieldAfterSec = 15
 
-// qoderQueueYield parks a queued account on exactly the model it is queued for and
-// hands the request to another connection, returning true when the caller should
-// fall over. Qoder's 10605 is a *pre-execution* queue — the completion has not
-// started — so trying a sibling cannot double-bill, and the queue is per-account
-// capacity: sleeping out the budget on one account while another idles is how a
-// client's own retry budget runs out first.
-//
-// It deliberately declines, leaving the in-place wait as the answer, when nothing
-// new would be gained: the response is already committed to the client, the
-// suggested wait is a blip below qoderQueueYieldAfterSec, or no *other* connection
-// of this provider can take the model right now. A single account has nowhere to
-// hand off to, and a client that named this provider explicitly is never rerouted to
-// a different provider on its behalf.
+// qoderQueueYield parks the account on exactly the queued model and hands off to a
+// sibling; 10605 is a pre-execution queue so a sibling cannot double-bill. Declines
+// (in-place wait stays) when headers are committed, the wait is a sub-threshold blip, or
+// no other connection of this provider can take the model — never reroutes to another
+// provider.
 func (s *Server) qoderQueueYield(conn *model.ProviderConnection, modelInfo model.ModelInfo, retrySec int, headersCommitted, planRefusal bool) bool {
 	if s.DB == nil || headersCommitted || (!planRefusal && retrySec < qoderQueueYieldAfterSec) {
 		return false
@@ -101,8 +87,8 @@ func (s *Server) qoderQueueYield(conn *model.ProviderConnection, modelInfo model
 
 	park := time.Duration(retrySec) * time.Second
 	if planRefusal {
-		// Plan refusals are account-tier blocks rather than short congestion blips,
-		// so keep this account out of rotation across siblings for the quota window.
+		// Plan refusals are account-tier blocks, not congestion blips: park for the full
+		// quota window.
 		if park < provider.CooldownQuota {
 			park = provider.CooldownQuota
 		}
@@ -114,8 +100,8 @@ func (s *Server) qoderQueueYield(conn *model.ProviderConnection, modelInfo model
 	if err := s.DB.UpdateConnectionProviderData(conn.ID, patch); err != nil {
 		return false
 	}
-	// Keep the in-memory copy honest: this request's own bookkeeping must not treat
-	// the account as free again.
+	// Mirror the lock in memory so this request's own bookkeeping does not treat the
+	// account as free again.
 	provider.SetModelLock(conn, modelInfo.Model, park)
 	slog.Info("Qoder account unavailable for model; parking and failing over",
 		slog.String("provider", modelInfo.Provider),
@@ -127,10 +113,9 @@ func (s *Server) qoderQueueYield(conn *model.ProviderConnection, modelInfo model
 	return true
 }
 
-// handleQoderChat executes a chat request against Qoder's COSY-signed endpoint.
-// It returns retryable=true when this account failed in a way another account
-// could survive and nothing has been written to w yet, so the caller may retry
-// with the next connection.
+// handleQoderChat runs one COSY-signed chat request; retryable=true means an
+// account-scoped failure with nothing written to w yet, so the caller may retry on the
+// next connection.
 func (s *Server) handleQoderChat(w http.ResponseWriter, r *http.Request, req ChatCompletionRequest, rawBody []byte, modelInfo model.ModelInfo, conn *model.ProviderConnection, providerInfo provider.ProviderInfo) (retryable bool, status int, errBody []byte) {
 	psd := conn.Data.ProviderSpecificData
 	userID := ""
@@ -157,8 +142,7 @@ func (s *Server) handleQoderChat(w http.ResponseWriter, r *http.Request, req Cha
 	}
 	client := s.getHTTPClient(clientTimeout)
 
-	// PAT (pt-...) → exchange for short-lived job token + resolve userId so
-	// COSY signing works (9router@9c9dd7b1, @d433c0b2). Device/job tokens
+	// PAT (pt-...) → short-lived job token + userId for COSY signing; device/job tokens
 	// pass through unchanged.
 	resolved, err := provider.ResolveQoderCredentialFor(conn.Provider, rawToken, userID, client)
 	if err != nil {
@@ -214,9 +198,8 @@ func (s *Server) handleQoderChat(w http.ResponseWriter, r *http.Request, req Cha
 		lastEncodedBytes int
 	)
 
-	// The upstream model key only exists once the first attempt has built the
-	// body, so audit text falls back to the requested model for a cancel before
-	// any attempt reported back.
+	// The upstream model key only exists after the first attempt builds the body; audit
+	// text falls back to the requested model on an earlier cancel.
 	queueLabel := func() string {
 		if qoderKey != "" {
 			return qoderKey
@@ -224,8 +207,8 @@ func (s *Server) handleQoderChat(w http.ResponseWriter, r *http.Request, req Cha
 		return modelInfo.Model
 	}
 
-	// Send helper that preserves the logical request_id across queue retries
-	// while updating is_retry and re-signing fresh COSY headers on each attempt.
+	// sendAttempt keeps the logical request_id across queue retries while updating
+	// is_retry and re-signing fresh COSY headers.
 	sendAttempt := func(isRetry bool) (*http.Response, string, error) {
 		encodedBody, key, modelSource, err := provider.BuildQoderRequestBody(modelInfo.Model, bodyMap, creds, client, attemptRequestID, isRetry)
 		if err != nil {
@@ -251,8 +234,8 @@ func (s *Server) handleQoderChat(w http.ResponseWriter, r *http.Request, req Cha
 		upstreamReq.Header.Set("Content-Type", "application/json")
 		upstreamReq.Header.Set("Accept", "text/event-stream")
 		upstreamReq.Header.Set("Cache-Control", "no-cache")
-		// Without this Go sends "Go-http-client/2.0", which names the relay to
-		// Qoder's channel check; the COSY headers alone do not cover the UA.
+		// Go's default "Go-http-client/2.0" UA trips Qoder's channel check; COSY headers
+		// alone do not cover the UA.
 		upstreamReq.Header.Set("User-Agent", provider.QoderCLIUserAgent())
 		upstreamReq.Header.Set("X-Model-Key", key)
 		upstreamReq.Header.Set("X-Model-Source", modelSource)
@@ -293,14 +276,9 @@ func (s *Server) handleQoderChat(w http.ResponseWriter, r *http.Request, req Cha
 		}
 	}
 
-	// waitQueue blocks for the upstream-suggested interval, emitting one
-	// keepalive per second so neither the client nor an intermediate proxy
-	// times the idle stream out. Returns false when the client went away.
-	//
-	// Non-streaming callers cannot be kept alive by comment frames (they are
-	// waiting on a single JSON body), so a queue wait would leave the connection
-	// silent until the edge gives up with a 524. They get an immediate 503 with
-	// Retry-After instead.
+	// waitQueue sleeps the suggested interval with one keepalive per second (client gone
+	// → false); non-streaming callers cannot be kept alive by comment frames, so they get
+	// an immediate 503 + Retry-After instead of a silent wait ending in an edge 524.
 	waitQueue := func(sig provider.QoderQueueSignal, attempt int) bool {
 		retrySec := sig.RetryAfterSec
 		if retrySec <= 0 {
@@ -356,11 +334,9 @@ func (s *Server) handleQoderChat(w http.ResponseWriter, r *http.Request, req Cha
 		}
 	}
 
-	// emitPlanRefusal answers a serviceAvailable=false handshake without
-	// sleeping: upstream phrases it as a queue, but the queue semantics are a
-	// lie — the account's plan is being refused (subCode RESOURCE_LIMIT on
-	// the observed envelopes). Consuming the wait budget here only burns the
-	// client's patience; the fix lives on the account, not in this request.
+	// emitPlanRefusal answers serviceAvailable=false without sleeping: despite queue
+	// phrasing this is a plan refusal (subCode RESOURCE_LIMIT) — waiting cannot help; the
+	// fix lives on the account.
 	emitPlanRefusal := func(sig provider.QoderQueueSignal) {
 		retrySec := sig.RetryAfterSec
 		if retrySec <= 0 {
@@ -381,8 +357,8 @@ func (s *Server) handleQoderChat(w http.ResponseWriter, r *http.Request, req Cha
 			slog.Int("advisoryRetrySec", retrySec),
 		)
 		if headersCommitted {
-			// The stream was already 200-committed; a second header block is
-			// impossible, so terminate with an SSE error event instead.
+			// Stream already 200-committed: no second header block, terminate with an SSE
+			// error event.
 			fmt.Fprintf(w, "event: error\ndata: {\"error\":{\"message\":%q,\"type\":\"qoder_resource_limit\",\"code\":503}}\n\n", msg)
 			flusher.Flush()
 		} else {
@@ -428,19 +404,17 @@ func (s *Server) handleQoderChat(w http.ResponseWriter, r *http.Request, req Cha
 			errBody, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
 			res.Body.Close()
 
-			// Check if this error status represents queue waiting (10605 / isQueued).
-			// Detect unconditionally so exhausting the wait budget exits cleanly to
-			// resp == nil instead of falling through to ApplyErrorState(403).
+			// Detect 10605/isQueued unconditionally so an exhausted budget exits to resp
+			// == nil instead of falling through to ApplyErrorState(403).
 			if sig := provider.ExtractQoderQueueSignalFromLine(string(errBody)); sig.Queued {
 				lastQueueSig = sig
-				// A sibling account can answer now: park this one for the model it is
-				// queued on and hand the request over, instead of spending the client's
-				// patience on a queue that may not drain for minutes.
+				// A sibling can answer now: park this account on the queued model and
+				// hand off instead of burning minutes of client patience.
 				if s.qoderQueueYield(conn, modelInfo, sig.RetryAfterSec, headersCommitted, sig.PlanRefusal()) {
 					return true, http.StatusServiceUnavailable, errBody
 				}
-				// A plan refusal on the only (or first-picked) account is not
-				// congestion: say so immediately instead of holding the budget.
+				// A plan refusal is not congestion: report immediately instead of holding
+				// the budget.
 				if sig.PlanRefusal() {
 					emitPlanRefusal(sig)
 					return false, 0, nil
@@ -489,10 +463,9 @@ func (s *Server) handleQoderChat(w http.ResponseWriter, r *http.Request, req Cha
 			return false, 0, nil
 		}
 
-		// Status is 200: peek the first data frame to detect an in-stream
-		// 10605 envelope. bufio.Reader keeps read-ahead bytes recoverable via
-		// Reader(), whereas bufio.Scanner would discard every chunk it had
-		// already buffered past the peeked line.
+		// Peek the first frame for an in-stream 10605 envelope using bufio.Reader
+		// (read-ahead stays recoverable), not bufio.Scanner which discards buffered bytes
+		// past the peeked line.
 		peekReader := bufio.NewReaderSize(res.Body, 64*1024)
 		var peeked strings.Builder // every byte consumed while peeking, verbatim
 		var rawLine string
@@ -504,8 +477,8 @@ func (s *Server) handleQoderChat(w http.ResponseWriter, r *http.Request, req Cha
 			}
 			line, readErr := peekReader.ReadString('\n')
 			peeked.WriteString(line)
-			// Only the emptiness check trims; rawLine keeps the original bytes so
-			// detection cannot be confused by whitespace or a CRLF terminator.
+			// Only the emptiness check trims; rawLine keeps original bytes so
+			// whitespace/CRLF cannot confuse detection.
 			if strings.TrimSpace(line) != "" {
 				rawLine = line
 				hasLine = true
@@ -517,22 +490,19 @@ func (s *Server) handleQoderChat(w http.ResponseWriter, r *http.Request, req Cha
 		}
 
 		if hasLine {
-			// Detect 10605 unconditionally so exhausting the wait budget exits the
-			// retry loop with resp == nil instead of falling through to
-			// proxyQoderStreaming (which treats a swallowed 10605 frame + EOF as
-			// 502 "upstream closed without response" and poisons testStatus).
+			// Detect 10605 unconditionally so an exhausted budget exits with resp == nil;
+			// proxyQoderStreaming would misread a swallowed 10605 + EOF as 502 and poison
+			// testStatus.
 			if sig := provider.ExtractQoderQueueSignalFromLine(rawLine); sig.Queued {
 				res.Body.Close()
 				lastQueueSig = sig
-				// Same hand-off as the non-streaming path, but only while nothing has
-				// been written to the client yet: after the 200 event-stream headers the
-				// request belongs to this account.
+				// Hand off only before anything is written: after the 200 event-stream
+				// headers the request belongs to this account.
 				if s.qoderQueueYield(conn, modelInfo, sig.RetryAfterSec, headersCommitted, sig.PlanRefusal()) {
 					return true, http.StatusServiceUnavailable, []byte(rawLine)
 				}
-				// No sibling, or the stream is already committed: a plan refusal still
-				// must not consume the wait budget. With committed headers the only
-				// honest answer left is the terminal SSE error event.
+				// No sibling or committed stream: a plan refusal must not consume the
+				// wait budget; committed headers leave only the terminal SSE error event.
 				if sig.PlanRefusal() {
 					emitPlanRefusal(sig)
 					return false, 0, nil
@@ -541,10 +511,9 @@ func (s *Server) handleQoderChat(w http.ResponseWriter, r *http.Request, req Cha
 					break
 				}
 				if !waitQueue(sig, attempt) {
-					// On a streaming request waitQueue only returns false when the client
-					// hung up during the sleep — a non-streaming client is answered with
-					// 503 + Retry-After before it ever sleeps. Keep the fallback wording
-					// free of that claim so the audit row does not misdescribe the client.
+					// waitQueue false here means a client hangup (non-streaming got 503
+					// before sleeping); keep the fallback audit wording neutral about the
+					// cause.
 					abortStatus, abortReason := 503, fmt.Sprintf("qoder model %s queued upstream: %ds suggested wait, %s waited, queue hand-off unavailable",
 						queueLabel(), sig.RetryAfterSec, queueWaited.Round(time.Second))
 					if r.Context().Err() != nil {
@@ -557,9 +526,8 @@ func (s *Server) handleQoderChat(w http.ResponseWriter, r *http.Request, req Cha
 			}
 		}
 
-		// Replay every peeked byte (blank separator lines included) ahead of the
-		// untouched remainder of res.Body so downstream parsers see the stream
-		// exactly as the upstream wrote it.
+		// Replay every peeked byte (blank separators included) ahead of res.Body so
+		// parsers see the stream exactly as upstream wrote it.
 		res.Body = &qoderPeekedBody{
 			Reader: io.MultiReader(strings.NewReader(peeked.String()), peekReader),
 			Closer: res.Body,
@@ -577,8 +545,8 @@ func (s *Server) handleQoderChat(w http.ResponseWriter, r *http.Request, req Cha
 		}
 		msg := fmt.Sprintf("qoder model %s still queued after %d attempts (%s of waiting%s), giving up", queueLabel(), attemptsUsed, queueWaited.Round(time.Second), metaSuffix)
 		if headersCommitted {
-			// Headers are already 200 text/event-stream, so the client needs a
-			// terminal error event; closing silently would look like a hang.
+			// Headers already 200 text/event-stream: send a terminal error event; a
+			// silent close looks like a hang.
 			fmt.Fprintf(w, "event: error\ndata: {\"error\":{\"message\":%q,\"type\":\"qoder_queue_timeout\",\"code\":503}}\n\n", msg)
 			flusher.Flush()
 			s.saveAbandonedRequestDetail(r, req, modelInfo, conn.ID, endpoint, start, 503, msg)
@@ -606,8 +574,8 @@ func (s *Server) handleQoderChat(w http.ResponseWriter, r *http.Request, req Cha
 		Prompt:        extractPromptSummary(req.Messages),
 		Turns:         countTurns(req.Messages),
 	}
-	// 非流式请求（OpenAI 契约 stream 默认 false）：上游只有 SSE，
-	// 在网关侧聚合 chunks 后拼成标准 chat.completion JSON 返回。
+	// 非流式（OpenAI 契约 stream 默认 false）：上游只有 SSE，网关聚合 chunks 后返回标准
+	// chat.completion JSON。
 	if !req.Stream {
 		return s.proxyQoderNonStreaming(w, r, resp, qoderKey, uc, conn)
 	}
@@ -616,8 +584,8 @@ func (s *Server) handleQoderChat(w http.ResponseWriter, r *http.Request, req Cha
 	return s.proxyQoderStreaming(w, r, resp, qoderKey, uc, conn)
 }
 
-// proxyQoderNonStreaming aggregates the upstream SSE envelope into a single
-// OpenAI chat.completion JSON object for stream=false clients.
+// proxyQoderNonStreaming aggregates the upstream SSE envelope into one chat.completion
+// JSON for stream=false clients.
 func (s *Server) proxyQoderNonStreaming(w http.ResponseWriter, r *http.Request, resp *http.Response, model string, uc *usageContext, conn *model.ProviderConnection) (bool, int, []byte) {
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 0, 64*1024), maxSSELineBytes)
@@ -770,8 +738,8 @@ func (s *Server) proxyQoderNonStreaming(w http.ResponseWriter, r *http.Request, 
 	return false, 0, nil
 }
 
-// proxyQoderStreaming unwraps Qoder's {statusCodeValue, body} SSE envelope
-// into plain OpenAI SSE chunks.
+// proxyQoderStreaming unwraps Qoder's {statusCodeValue, body} SSE envelope into plain
+// OpenAI SSE chunks.
 func (s *Server) proxyQoderStreaming(w http.ResponseWriter, r *http.Request, resp *http.Response, model string, uc *usageContext, conn *model.ProviderConnection) (bool, int, []byte) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
@@ -1052,14 +1020,9 @@ func (s *Server) tryQoderPreHeaderFailover(r *http.Request, uc *usageContext, co
 	return true, status, []byte(normalized)
 }
 
-// writeQoderFailure preserves upstream protocol errors, never completion text.
-// Streaming headers may already be committed, so report failure as an SSE event.
-//
-// Qoder wraps auth/quota failures inside an HTTP 200 SSE envelope
-// (e.g. 403 {"code":"112","pricingUrl":...}), so the transport-level status
-// branch in handleQoderChat never sees them. Applying the same error-state
-// classification here keeps cooldown/backoff and the panel's connection health
-// in sync with what the upstream actually reported.
+// writeQoderFailure reports upstream protocol errors (as an SSE event when headers are
+// committed) and applies error-state classification here because Qoder wraps auth/quota
+// failures inside HTTP 200 SSE envelopes that handleQoderChat's status branch never sees.
 func (s *Server) writeQoderFailure(w http.ResponseWriter, conn *model.ProviderConnection, uc *usageContext, data string, stream bool) {
 	status, data := normalizeQoderFailure(data)
 	if conn != nil {

@@ -26,9 +26,9 @@ func IsLocalOrPrivateIP(ip net.IP) bool {
 	return false
 }
 
-// IsLocalOrPrivateHost reports whether a host string (without port) points to a local or LAN environment.
-// Returns true for localhost, single-label hostnames (e.g. "my-server"), private TLDs (.local, .lan, .internal, .home.arpa),
-// or IP addresses that satisfy IsLocalOrPrivateIP.
+// IsLocalOrPrivateHost reports whether a host string (without port) is local/LAN:
+// localhost, single-label hostnames, private TLDs (.local, .lan, .internal, .home.arpa),
+// or an IP satisfying IsLocalOrPrivateIP.
 func IsLocalOrPrivateHost(host string) bool {
 	h := strings.TrimSpace(host)
 	if strings.HasPrefix(h, "[") && strings.HasSuffix(h, "]") {
@@ -40,8 +40,8 @@ func IsLocalOrPrivateHost(host string) bool {
 		return IsLocalOrPrivateIP(ip)
 	}
 
-	// Only well-formed hostnames may qualify as local; malformed/missing hosts
-	// must not become single-label LAN names by accident.
+	// Only well-formed hostnames qualify as local; malformed hosts must not pass as LAN
+	// names.
 	for _, label := range strings.Split(lower, ".") {
 		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
 			return false
@@ -76,11 +76,9 @@ func IsLocalOrPrivateHost(host string) bool {
 	return false
 }
 
-// ExtractEffectiveClientIP walks X-Forwarded-For from the TCP peer outwards,
-// stopping at the first non-local hop. Headers never replace a public peer or
-// public XFF hop with a private address. Private peers are not authenticated
-// proxies: extra client-IP headers may only strengthen the login requirement.
-// A nil result means the source cannot be established and must require login.
+// ExtractEffectiveClientIP walks X-Forwarded-For from the TCP peer outwards, stopping
+// at the first non-local hop; headers never replace a public peer or hop with a private
+// address. A nil result means the source cannot be established and must require login.
 func ExtractEffectiveClientIP(r *http.Request) net.IP {
 	if r == nil {
 		return nil

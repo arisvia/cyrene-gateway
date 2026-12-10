@@ -249,7 +249,7 @@ func (s *Server) registerRoutes() {
 
 	// Quota tracker
 	s.Router.HandleFunc("GET /api/quota", s.handleQuota)
-	// Per-connection real usage/quota from provider APIs (Phase 31)
+	// Per-connection real usage/quota from provider APIs
 	s.Router.HandleFunc("GET /api/usage/connection/{id}", s.handleConnectionUsage)
 	// One-click daily check-in / campaign credits per connection account
 	s.Router.HandleFunc("POST /api/usage/connection/{id}/campaigns/claim", s.handleConnectionCampaignClaim)

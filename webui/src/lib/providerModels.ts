@@ -103,18 +103,15 @@ export function useProviderModels(deps: ProviderModelsDeps) {
   const [testingAll, setTestingAll] = createSignal(false)
   const [testAllProgress, setTestAllProgress] = createSignal<{ current: number; total: number } | null>(null)
 
-  // 探测是异步的：请求已经在路上时切账号，回来那份结果属于上一个连接。
-  // 每次复位自增，写状态前先比对，过期的直接丢弃，既不弹旧汇总也不给新连接挂徽标。
+  // 探测结果按代次校验：切账号后自增，回来的旧连接结果直接丢弃。
   let generation = 0
 
-  // 有自定义模型的连接默认展开该区。直接跟着 payload 走：换账号后新清单到货时再判一次，
-  // 否则复位折叠的状态会一直挂着，B 明明有自定义模型却只显示一个"+ 添加"按钮。
+  // 有自定义模型的连接默认展开该区；跟随 payload 重新判定，换账号后不复位成折叠。
   createEffect(() => {
     if ((payload().customModels ?? []).length > 0) setShowCustomModels(true)
   })
 
-  // 切换账号：清掉只属于上一个连接的视图状态，否则 A 的搜索词会继续隐藏 B 的行，
-  // A 的探测结果徽标也会挂到同名的 B 模型上，A 未提交的自定义模型草稿也会被加进 B。
+  // 切换账号：清掉上一连接的搜索词、探测徽标与未提交草稿，避免串到同名模型上。
   createEffect(on(deps.connectionId, () => {
     generation++
     setModelSearch('')

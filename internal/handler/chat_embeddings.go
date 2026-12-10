@@ -195,8 +195,8 @@ func (s *Server) handleEmbeddings(w http.ResponseWriter, r *http.Request) {
 		provider.ApplyErrorState(conn, resp.StatusCode, string(errBody))
 		s.DB.UpdateConnectionHealth(conn.ID, conn.Data)
 	} else {
-		// Success clears any throttle/backoff/error state persisted earlier —
-		// parity with every sibling path that writes error state.
+		// Success clears any throttle/backoff/error state persisted earlier, as every
+		// sibling path does.
 		provider.ResetAccountState(conn)
 		s.DB.UpdateConnectionHealth(conn.ID, conn.Data)
 	}

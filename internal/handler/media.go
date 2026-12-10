@@ -22,11 +22,9 @@ import (
 	"github.com/arisvia/cyrene-gateway/internal/translator"
 )
 
-// extractRoutingFields parses a JSON body, detects case-conflicting routing
-// fields (e.g. both "model" and "Model"), and returns a normalised body with
-// canonical lowercase "model"/"provider" keys plus the extracted values.
-// Using map[string]json.RawMessage preserves numeric precision for unrelated
-// fields (e.g. large integers that would lose precision through float64).
+// extractRoutingFields rejects case-conflicting "model"/"provider" keys and normalises
+// them to lowercase; json.RawMessage preserves numeric precision of unrelated fields (no
+// float64 loss).
 func extractRoutingFields(bodyBytes []byte) (cleanBody []byte, bodyMap map[string]json.RawMessage, modelName, providerName string, err error) {
 	var raw map[string]json.RawMessage
 	if err = json.Unmarshal(bodyBytes, &raw); err != nil {
@@ -81,8 +79,8 @@ func extractRoutingFields(bodyBytes []byte) (cleanBody []byte, bodyMap map[strin
 	return cleanBody, normalized, modelName, providerName, nil
 }
 
-// checkMediaModelAccess is applied to both the requested and resolved model.
-// An empty model is only allowed for keys without model restrictions.
+// checkMediaModelAccess gates both the requested and resolved model; an empty model is
+// only allowed for keys without model restrictions.
 func (s *Server) checkMediaModelAccess(w http.ResponseWriter, r *http.Request, modelName string) bool {
 	if keyObj := auth.APIKeyFromContext(r.Context()); !keyAllowsModel(keyObj, modelName) {
 		writeJSON(w, http.StatusForbidden, map[string]string{
@@ -97,12 +95,9 @@ func (s *Server) checkMediaModelAccess(w http.ResponseWriter, r *http.Request, m
 	return true
 }
 
-// resolveMediaModel attributes a media request to a provider. Chat-side resolution
-// (synced catalogs, then vendor id prefixes, then the sole connected provider) does
-// not know media inventory, and bare ids like "dall-e-3" or "whisper-1" used to reach
-// OpenAI only because unrecognised names defaulted there. When nothing recognises the
-// name, the media registry that advertises it for this kind answers instead; an id no
-// provider sells for the kind stays an error rather than a guess.
+// resolveMediaModel tries chat-side resolution first, then the media registry advertising
+// the id for this kind; an id no provider sells for the kind stays an error rather than
+// defaulting to OpenAI.
 func (s *Server) resolveMediaModel(modelName string, kind media.Kind) (model.ModelInfo, error) {
 	info, err := provider.ResolveModel(modelName, s.DB)
 	if err == nil {
@@ -411,8 +406,8 @@ func (s *Server) handleVideoGenerations(w http.ResponseWriter, r *http.Request) 
 	}
 	defer resp.Body.Close()
 
-	// Bind the created job to the account that produced it so status polling
-	// reaches the same credentials without a provider hint.
+	// Bind the job to its creating account so status polling reaches the same credentials
+	// without a provider hint.
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		if raw, err := io.ReadAll(resp.Body); err == nil {
 			var job struct {
@@ -433,8 +428,8 @@ func (s *Server) handleVideoStatus(w http.ResponseWriter, r *http.Request) {
 	requestID := r.PathValue("id")
 	providerID := r.URL.Query().Get("provider")
 	if providerID == "" {
-		// The job registry makes the provider hint optional: a job ID created
-		// through this gateway resolves to its owning account.
+		// The job registry makes the provider hint optional: gateway-created job IDs
+		// resolve to their owning account.
 		if ref, ok := s.lookupVideoJob(requestID); ok {
 			providerID = ref.Provider
 		}
@@ -463,8 +458,8 @@ func (s *Server) handleVideoStatus(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// A job ID is account-bound: one attempt, no pool walk (a 404 on another
-	// account is expected, not a failover signal).
+	// Job IDs are account-bound: one attempt, no pool walk — a 404 on another account is
+	// expected, not a failover signal.
 	resp, _, status, errBody := s.attemptMediaRequest(r, first, providerID, "", "/v1/videos/"+requestID,
 		func(ctx context.Context, conn *model.ProviderConnection) (*http.Response, error) {
 			return s.MediaClient.HandleVideoStatus(ctx, providerID, requestID, mediaCreds(conn))
@@ -558,8 +553,8 @@ func (s *Server) handleWebSearch(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("provider '%s' does not support web search", providerID)})
 		return
 	}
-	// Authorize the same default engine that the Antigravity client would use,
-	// skipping engines the operator disabled for chat cost control.
+	// Authorize the same default engine the Antigravity chat client uses, skipping
+	// operator-disabled engines.
 	if modelName == "" && providerID == "antigravity" {
 		modelName = s.defaultAntigravitySearchEngine()
 		if modelName == "" {
@@ -618,19 +613,17 @@ func (s *Server) handleWebSearch(w http.ResponseWriter, r *http.Request) {
 	s.proxyMediaResponse(w, resp)
 }
 
-// isAntigravitySearchEngine reports whether a live catalog entry can drive Google
-// Search grounding: search is a tool mounted on Google's own Gemini chat engines, so
-// the entry has to come from that API surface (apiProvider), advertise chat, and not
-// be a dedicated image engine. Reading the catalog instead of a pinned engine list
-// keeps the search surface correct as upstream retires tiers or renames families.
+// isAntigravitySearchEngine: Search grounding rides Google's own Gemini chat engines, so
+// require that apiProvider surface, chat capability and not a dedicated image engine —
+// read from the live catalog so upstream tier renames need no code change.
 func isAntigravitySearchEngine(entry model.ModelMetadata) bool {
 	return antigravityGoogleEngine(entry.APIProvider, entry.ID) &&
 		slices.Contains(entry.Capabilities, "chat") &&
 		!slices.Contains(entry.Capabilities, "image-generation")
 }
 
-// defaultAntigravitySearchEngine picks the first catalog engine that is not
-// disabled for chat cost control, as "antigravity/<id>".
+// defaultAntigravitySearchEngine picks the first non-disabled catalog engine as
+// "antigravity/<id>".
 func (s *Server) defaultAntigravitySearchEngine() string {
 	cached, _ := s.cachedProviderModels("antigravity")
 	disabledMap, _ := s.DB.KVList(model.KVScopeDisabledModels)
@@ -694,8 +687,8 @@ func (s *Server) handleMediaProviders(w http.ResponseWriter, r *http.Request) {
 			// 按当前 Tab 的能力过滤 models，避免多能力提供商把 image/tts/stt 等所有 model 混在一起返回
 			seenModel := make(map[string]bool)
 			var matchedModels []media.ModelEntry
-			// hasCandidate 记录该能力下有无任何可选模型（含被运营者禁用的）：纯 API
-			// 型提供商（brave/tavily/exa 搜索）本就没有模型概念，必须照常列出。
+			// hasCandidate 含被禁用模型：纯 API 型提供商（brave/tavily/exa）无模型概念，
+			// 必须照常列出。
 			hasCandidate := false
 			for _, m := range e.Models {
 				if filterKind != "" && m.Kind != filterKind {
@@ -747,8 +740,8 @@ func (s *Server) handleMediaProviders(w http.ResponseWriter, r *http.Request) {
 					Kind: filterKind,
 				})
 			}
-			// 仅当该能力的候选模型全被禁用时才隐藏已连接的提供商；
-			// 无模型概念或目录尚未同步的提供商保留卡片，交由运营者刷新目录。
+			// 仅当候选模型全被禁用时才隐藏已连接提供商；无模型概念或目录未同步的保留卡
+			// 片。
 			if connectedOnly && len(matchedModels) == 0 && hasCandidate {
 				continue
 			}
@@ -805,9 +798,8 @@ func (s *Server) handleMediaVoices(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"provider": providerID, "voices": voices})
 }
 
-// recordMediaUsage persists a media call into usageHistory (charts/cost) and
-// requestDetails (per-request audit), replacing the old detail-only writer so
-// media traffic is visible in the usage dashboard like chat traffic.
+// recordMediaUsage writes both usageHistory (charts/cost) and requestDetails (audit) so
+// media traffic appears in the usage dashboard like chat.
 func (s *Server) recordMediaUsage(r *http.Request, providerID, modelName, connID, endpoint string, status, latencyMs int) {
 	if s.DB == nil {
 		return
@@ -815,10 +807,8 @@ func (s *Server) recordMediaUsage(r *http.Request, providerID, modelName, connID
 	if modelName == "" {
 		modelName = providerID
 	}
-	// Chat rows store the bare model ID; media callers may name the model as
-	// "provider/model" (e.g. the web-search default engine). Normalize so
-	// usage aggregation buckets stay unified and the dashboard's display-name
-	// lookup sees one canonical form.
+	// Strip "provider/" prefixes so media rows share chat rows' bare-id aggregation
+	// buckets and display-name lookups.
 	if pfx := providerID + "/"; strings.HasPrefix(modelName, pfx) {
 		modelName = strings.TrimPrefix(modelName, pfx)
 	}
@@ -864,10 +854,8 @@ func (s *Server) recordMediaUsage(r *http.Request, providerID, modelName, connID
 	})
 }
 
-// --- Video job registry ---
-// A video job ID is bound to the account that created it: status polling must
-// reach the same account (and its refreshed token). The registry maps job IDs
-// to provider+connection so /v1/videos/{id} needs no provider hint.
+// Video job registry: job IDs map to provider+connection so status polling reaches the
+// creating account (and its refreshed token) with no provider hint.
 
 const kvScopeVideoJobs = "videoJobs"
 

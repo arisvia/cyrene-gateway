@@ -1,10 +1,7 @@
-// campaign.go adapts the upstream per-account promotional activities that
-// hand out free Credits: Qoder's "Claim 100 Credits Every Day" campaign API
-// (GET /sash/api/v1/me/campaigns + POST .../claim) and CodeBuddy/WorkBuddy's
-// "Buddy gas station" daily check-in (POST /v2/billing/meter/checkin-activity-status
-// + daily-checkin). Both upstreams are idempotent per reward window, so
-// re-claiming is safe; we only relay the same requests the official clients
-// make with the account's own stored credential.
+// campaign.go adapts upstream daily free-credit activities: Qoder's campaign
+// claim API and CodeBuddy/WorkBuddy's daily check-in. Both upstreams are
+// idempotent per reward window, so re-claiming is safe; requests mirror the
+// official clients using the account's own stored credential.
 
 package usage
 
@@ -135,12 +132,9 @@ func qoderCampaignURL(c QuotaCredentials, campaignID string) string {
 // qoderCampaignHeaders replicates the claim-capable client identity: the
 // campaigns list comes back empty without Cosy-ClientType=10.
 //
-// Deliberately NO Cosy-Machine* headers: the daily grant is gated on a real
-// UMID device fingerprint issued by the desktop client, and a live probe on
-// qoder-cn showed a fabricated machine id (our device-flow UUID) makes the
-// risk filter drop the CLAIM_BENEFIT campaign entirely, while the request
-// without device headers receives it reliably. We are the second "device"
-// for the account either way, so the honest anonymous form wins.
+// Deliberately NO Cosy-Machine* headers: the grant is gated on a real UMID
+// device fingerprint, and a fabricated machine id makes the risk filter drop
+// the CLAIM_BENEFIT campaign entirely; the anonymous form receives it reliably.
 func qoderCampaignHeaders(token string) map[string]string {
 	h := bearer(token)
 	h["User-Agent"] = provider.QoderCLIUserAgent()
@@ -265,10 +259,9 @@ func claimQoderCampaigns(ctx context.Context, client *http.Client, c QuotaCreden
 
 	summary := ClaimSummary{Supported: true}
 	var errs []string
-	// Live qoder-cn probe: a fresh claim answers 200 with an empty body, while
-	// a replayed one returns a bare receipt at top level; the community-captured
-	// shape wraps the receipt in "data". All three must land as claimed, so
-	// receipts without an explicit status are re-confirmed against the list.
+	// A claim can answer 200 with an empty body, a bare top-level receipt, or a
+	// data-wrapped one; receipts without an explicit status are re-confirmed against the
+	// campaign list.
 	var verify []Campaign
 	for _, cp := range claimable {
 		status, data, _, err := postJSON(ctx, client, qoderCampaignURL(c, cp.ID), headers, []byte("{}"))
@@ -343,9 +336,8 @@ const (
 )
 
 func codebuddyCheckinURL(c QuotaCredentials, path string) string {
-	// The meter namespace is served from the same origin as the billing quota call
-	// (copilot.tencent.com for CodeBuddy CN, www.codebuddy.ai for the Intl product),
-	// which the registry already declares per provider.
+	// The meter namespace shares the billing quota origin, which the registry already
+	// declares per provider.
 	return endpoint(sameOriginURL(c, path), c.BaseURL)
 }
 
@@ -459,9 +451,8 @@ func claimCodebuddyCheckin(ctx context.Context, client *http.Client, c QuotaCred
 		}
 		return summary
 	}
-	// The upstream has no "already" status code of its own: a repeated claim
-	// comes back as a business error saying today is already checked in.
-	// Race-free double clicks land here, so fold it into the already outcome.
+	// Upstream has no "already" status code: a repeated claim returns a business
+	// error saying today is already checked in; fold it into the already outcome.
 	if strings.Contains(msg, "已签到") || strings.Contains(msg, "已领取") || strings.Contains(strings.ToLower(msg), "already") {
 		return ClaimSummary{Supported: true, Outcome: ClaimOutcomeAlready}
 	}

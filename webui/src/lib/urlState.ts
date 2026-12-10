@@ -1,13 +1,9 @@
 import { useSearchParams } from '@solidjs/router'
 
 /**
- * A view-state signal persisted to the URL query string, so refresh / back /
- * share restore the same view (LiteLLM console parity). The default value is
- * never written to the URL — only deviations are, keeping shared links clean.
- * Writes replace history (filtering is not a navigation) and skip auto-scroll.
- *
- * `validate` guards values arriving from a hand-edited or stale URL; an invalid
- * value falls back to the default instead of poisoning the view.
+ * View-state signal persisted to the URL query so refresh/back/share restore the view.
+ * Only deviations from the default are written; writes replace history and skip
+ * auto-scroll. `validate` guards hand-edited/stale URLs — invalid values fall back.
  */
 export function useUrlState<T extends string>(key: string, fallback: T, validate: (v: string) => v is T): [() => T, (v: T) => void] {
   const [params, setParams] = useSearchParams<Record<string, string>>()

@@ -12,8 +12,9 @@ func hasUnicodePropertyEscape(pattern string) bool {
 	return unicodePropertyEscape.MatchString(pattern)
 }
 
-// StripCodexUnsupportedPatterns recursively strips "pattern" constraints from tool parameter
-// schemas if the pattern contains Unicode property escapes that Codex's validator rejects (9router#3922).
+// StripCodexUnsupportedPatterns recursively strips "pattern" constraints from tool
+// parameter schemas if the pattern contains Unicode property escapes that Codex's
+// validator rejects.
 func StripCodexUnsupportedPatterns(schema map[string]any) {
 	if schema == nil {
 		return

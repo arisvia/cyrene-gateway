@@ -7,43 +7,38 @@ import (
 )
 
 // CleanJSONSchemaForGemini sanitizes a JSON Schema for Gemini/Antigravity API compatibility.
-// Gemini rejects many standard JSON Schema keywords (additionalProperties, $schema, format, etc.)
-// and requires explicit type annotations. This function recursively normalizes the schema.
-// Ported from 9router open-sse/translator/formats/gemini.js cleanJSONSchemaForAntigravity.
+// Gemini rejects many standard keywords (additionalProperties, $schema, format, etc.)
+// and requires explicit type annotations.
 //
 // All walkers thread an isSchema flag to distinguish schema nodes from property-name
-// maps (9router#2884). A JSON Schema tree alternates:
-//
-//	schema node → (key "properties") → property-name map → (any key) → schema node
-//
-// Keys in a name map are user-defined parameter names and must never be treated as
-// schema keywords or have type annotations injected.
+// maps: a schema node's "properties" value is a name map whose keys are user-defined
+// parameter names, never schema keywords, and must not get type annotations injected.
 func CleanJSONSchemaForGemini(schema map[string]any) map[string]any {
 	if schema == nil {
 		return schema
 	}
 
-	// Phase 1: Convert and prepare
+	// 1. Convert and prepare
 	convertConstToEnum(schema)
 	convertEnumValuesToStrings(schema)
 
-	// Phase 2: Flatten complex structures
+	// 2. Flatten complex structures
 	mergeAllOf(schema)
 	convertPrefixItems(schema)
 	flattenAnyOfOneOf(schema)
 	flattenTypeArrays(schema)
 
-	// Phase 2.5: Infer missing type=object when properties exist
+	// 3. Infer missing type=object when properties exist
 	ensureObjectType(schema)
 	ensureArrayItems(schema)
 
-	// Phase 3: Remove unsupported keywords
+	// 4. Remove unsupported keywords
 	removeUnsupportedKeywords(schema)
 
-	// Phase 4: Cleanup required fields
+	// 5. Cleanup required fields
 	cleanupRequired(schema)
 
-	// Phase 5: Add placeholder for empty object schemas
+	// 6. Add placeholder for empty object schemas
 	addPlaceholders(schema)
 
 	return schema
@@ -81,9 +76,8 @@ var unsupportedSchemaKeywords = map[string]bool{
 	// Basic constraints
 	"minLength": true, "maxLength": true, "exclusiveMinimum": true, "exclusiveMaximum": true,
 	"minItems": true, "maxItems": true, "format": true, "multipleOf": true,
-	// Array keywords the Gemini schema proto has no field for — agent tool
-	// schemas set these routinely and one occurrence rejects the whole request
-	// with "Unknown name ...: Cannot find field" (9router@2abe8b85)
+	// Array keywords the Gemini schema proto has no field for; one occurrence rejects
+	// the whole request with "Unknown name ...: Cannot find field".
 	"uniqueItems": true, "contains": true,
 	// 2020-12 keywords with no Gemini equivalent
 	"unevaluatedProperties": true, "unevaluatedItems": true, "contentSchema": true,
@@ -378,7 +372,7 @@ func addPlaceholders(obj map[string]any) {
 
 func addPlaceholdersWalk(obj map[string]any, isSchema bool) {
 	if isSchema {
-		// Empty schema {} after $ref removal — promote to object with placeholder (9router@e3e3e23)
+		// Empty schema {} after $ref removal — promote to object with placeholder.
 		if len(obj) == 0 {
 			obj["type"] = "object"
 			obj["properties"] = map[string]any{
@@ -428,14 +422,10 @@ func selectBestSchema(items []map[string]any) int {
 	return bestIdx
 }
 
-// NormalizeClaudeToolSchema forces a tool input schema into the shape the
-// Anthropic Messages API demands: a top-level `type: "object"`. Agent clients
-// (Codex Desktop through a Claude upstream, MCP tool bridges) routinely ship
-// top-level oneOf/anyOf/allOf unions, which Anthropic rejects with
-// "input_schema.type: Field required" (new-api#8476 parity). Only the root is
-// normalized — nested unions stay untouched because Anthropic accepts them
-// below the root, unlike the Gemini cleaner which strips the whole tree.
-// A root that already declares type "object" passes through untouched.
+// NormalizeClaudeToolSchema forces a tool input schema's root to type "object",
+// which the Anthropic Messages API requires; top-level oneOf/anyOf/allOf unions
+// are rejected with "input_schema.type: Field required". Only the root is
+// normalized — Anthropic accepts nested unions, unlike Gemini.
 func NormalizeClaudeToolSchema(schema map[string]any) map[string]any {
 	if schema == nil {
 		return nil

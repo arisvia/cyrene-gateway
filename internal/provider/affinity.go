@@ -9,10 +9,9 @@ import (
 	"time"
 )
 
-// Session affinity keeps one conversation pinned to the same upstream account so
-// provider-side prompt KV caches stay warm. Plain round-robin spreads the
-// consecutive turns of a conversation across accounts, forcing every request to
-// re-warm (or fully miss) the upstream prefix cache and inflating token cost.
+// Session affinity pins a conversation to one upstream account so provider-side prompt KV
+// caches stay warm; round-robin would re-warm (or miss) the prefix cache every turn and
+// inflate token cost.
 const (
 	sessionAffinityTTL      = 30 * time.Minute
 	sessionAffinityMaxEntry = 8192
@@ -30,8 +29,8 @@ type sessionAffinity struct {
 
 var credentialAffinity = &sessionAffinity{entries: make(map[string]affinityEntry)}
 
-// get returns the bound connection for a session key, applying a sliding TTL:
-// every hit refreshes the expiry while the conversation stays active.
+// get returns the bound connection with a sliding TTL: every hit refreshes expiry while
+// the conversation stays active.
 func (a *sessionAffinity) get(key string, now time.Time) (string, bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -58,8 +57,8 @@ func (a *sessionAffinity) bind(key, connID string, now time.Time) {
 	a.entries[key] = affinityEntry{connID: connID, seen: now}
 }
 
-// evictLocked drops expired entries first, then the least recently seen ones
-// until there is room again.
+// evictLocked drops expired entries first, then least-recently-seen ones until there is
+// room.
 func (a *sessionAffinity) evictLocked(now time.Time) {
 	for k, e := range a.entries {
 		if now.Sub(e.seen) > sessionAffinityTTL {
@@ -85,14 +84,10 @@ func ResetSessionAffinity() {
 	credentialAffinity.entries = make(map[string]affinityEntry)
 }
 
-// SessionKeyFromBodyMap derives an explicit client-provided session id from a
-// request body in OpenAI or Anthropic shape, honoring ONLY declared fields:
-//  1. prompt_cache_key / session_id / conversation_id / user (official cache-routing fields)
-//  2. metadata.user_id (Anthropic; Claude Code embeds a per-session id there)
-//
-// Returns "" when none is present. Header sniffing and the content-fingerprint
-// fallback live in the handler layer (requestSessionKey), which owns the full
-// tenant scope; this function stays a pure body extractor.
+// SessionKeyFromBodyMap extracts ONLY declared session fields
+// (prompt_cache_key/session_id/conversation_id/user, then Anthropic metadata.user_id); ""
+// when none. Header sniffing and content fingerprinting live in the handler
+// (requestSessionKey), which owns tenant scope — this stays a pure body extractor.
 func SessionKeyFromBodyMap(bodyMap map[string]any) string {
 	for _, key := range []string{"prompt_cache_key", "session_id", "conversation_id", "user"} {
 		if val, ok := bodyMap[key].(string); ok && val != "" {
@@ -107,18 +102,13 @@ func SessionKeyFromBodyMap(bodyMap map[string]any) string {
 	return ""
 }
 
-// sessionHeaders is the allowlist of generic agent client headers that carry
-// session (not request) identity: X-Session-Id and X-Conversation-Id are the
-// de-facto names, X-Grok-Conv-Id is xAI's conversation header. Request-level
-// ids (x-request-id, x-client-request-id...) are deliberately excluded: they
-// change every turn and would pin each turn to a fresh account — worse than
-// no affinity at all.
+// sessionHeaders allowlists session-identity headers only; request-level ids
+// (x-request-id...) change every turn and would pin each turn to a fresh account — worse
+// than no affinity at all.
 var sessionHeaders = []string{"X-Session-Id", "X-Conversation-Id", "X-Grok-Conv-Id"}
 
-// SessionKeyFromHeaders scans the allowlisted session headers. Values must be
-// 4-128 chars of [0-9A-Za-z._:@-]; anything else (spaces, control bytes,
-// oversized blobs, PII sentences) is ignored so the routing table can only
-// ever be keyed on sane opaque tokens.
+// SessionKeyFromHeaders accepts only 4-128 chars of [0-9A-Za-z._:@-] so the routing table
+// is keyed on sane opaque tokens, never spaces, control bytes, blobs, or PII sentences.
 func SessionKeyFromHeaders(h http.Header) string {
 	for _, name := range sessionHeaders {
 		if v := h.Get(name); validSessionToken(v) {
@@ -143,20 +133,12 @@ func validSessionToken(v string) bool {
 	}) < 0
 }
 
-// SessionKeyFromContentFallback derives a synthetic session id from the
-// conversation's immutable prefix — system prompt + first user message — hashed
-// under a tenant scope. Most agent clients (pi, opencode, VS Code BYOK, aider)
-// send no session field or header at all, so without this tier the KV-cache
-// pinning never reaches them.
-//
-// Scoping is the safeguard against the original objection to content hashing:
-// the caller must pass a per-tenant scope (API key id, or client address in
-// open mode), so two unrelated tenants opening with the same sentence can
-// never collide into one pin. Within one tenant, conflating two conversations
-// that open with byte-identical prompts is acceptable: they share the same
-// prefix anyway, and mis-pinning only costs balance, never correctness.
-// The fingerprint never leaves this process — only its SHA-1 goes into the
-// affinity table.
+// SessionKeyFromContentFallback hashes the immutable prefix (system + first user message)
+// under a tenant scope, reaching agent clients that send no session field/header. The
+// per-tenant scope (API key id, or client address in open mode) prevents cross-tenant
+// collisions; within a tenant, identical openings share a prefix anyway and mis-pinning
+// costs balance, never correctness. Only the SHA-1 enters the table; the fingerprint
+// never leaves the process.
 func SessionKeyFromContentFallback(bodyMap map[string]any, scope string) string {
 	sys := sessionSystemText(bodyMap)
 	user := FirstUserText(bodyMap)
@@ -167,9 +149,8 @@ func SessionKeyFromContentFallback(bodyMap map[string]any, scope string) string 
 	return "c:" + hex.EncodeToString(h[:])
 }
 
-// sessionSystemText returns the conversation's system/instructions text in
-// either wire shape: Anthropic top-level `system` (string or content blocks),
-// OpenAI `instructions`, or the leading system/developer message.
+// sessionSystemText reads system/instructions text in any wire shape: Anthropic top-level
+// system, OpenAI instructions, or the leading system/developer message.
 func sessionSystemText(bodyMap map[string]any) string {
 	if s := joinTextBlocks(bodyMap["system"]); s != "" {
 		return s
@@ -192,8 +173,8 @@ func sessionSystemText(bodyMap map[string]any) string {
 	return ""
 }
 
-// joinTextBlocks renders a content field that is either a plain string or an
-// array of {text:...} blocks (Gemini/Claude/OpenAI multi-part styles).
+// joinTextBlocks renders a plain string or an array of {text:...} blocks
+// (Gemini/Claude/OpenAI multi-part styles).
 func joinTextBlocks(v any) string {
 	switch c := v.(type) {
 	case string:
@@ -212,10 +193,9 @@ func joinTextBlocks(v any) string {
 	return ""
 }
 
-// FirstUserText returns the text of the first user message, as a plain string
-// or concatenated text blocks (Anthropic content arrays or Responses input).
-// Used for upstream conversation tagging (CodeBuddy X-Conversation-ID) and as
-// part of the content-fingerprint affinity fallback.
+// FirstUserText returns the first user message's text (string or blocks, messages or
+// Responses input); used for CodeBuddy X-Conversation-ID tagging and the
+// content-fingerprint affinity fallback.
 func FirstUserText(bodyMap map[string]any) string {
 	if msgs, ok := bodyMap["messages"].([]any); ok && len(msgs) > 0 {
 		for _, m := range msgs {
@@ -257,8 +237,8 @@ func FirstUserText(bodyMap map[string]any) string {
 	return ""
 }
 
-// BoundSessionKey caps oversized client identifiers so the affinity table cannot
-// be bloated through arbitrarily long keys.
+// BoundSessionKey caps oversized client identifiers so long keys cannot bloat the
+// affinity table.
 func BoundSessionKey(k string) string {
 	if len(k) <= 160 {
 		return k

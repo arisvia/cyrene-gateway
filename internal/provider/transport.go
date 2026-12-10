@@ -12,8 +12,7 @@ import (
 	"github.com/google/uuid"
 )
 
-// Auth scheme constants for upstream credential injection. These mirror the
-// 9router registry transport.auth.scheme values (open-sse/executors/default.js).
+// Auth scheme constants.
 const (
 	// AuthBearer sends "Authorization: Bearer <token>".
 	AuthBearer = "bearer"
@@ -25,14 +24,12 @@ const (
 	AuthCookie = "cookie"
 )
 
-// AnthropicAPIVersion is the single source for the Anthropic API version header,
-// reused across all claude-format providers (9router shared.js ANTHROPIC_API_VERSION).
+// AnthropicAPIVersion is the single Anthropic version header source for all claude-format
+// providers.
 const AnthropicAPIVersion = "2023-06-01"
 
-// Transport describes the runtime HTTP configuration for reaching a provider's
-// upstream API: where to send the request, what wire format to use, and how to
-// authenticate. It is resolved per-request from the registry plus the active
-// connection (ResolveTransport), ported from 9router registry transport blocks.
+// Transport is the per-request upstream HTTP configuration (endpoint, wire format, auth),
+// resolved from registry + connection by ResolveTransport.
 type Transport struct {
 	// BaseURL is the upstream endpoint base (may already be a full endpoint).
 	BaseURL string
@@ -46,8 +43,7 @@ type Transport struct {
 	Auth AuthDescriptor
 }
 
-// AuthDescriptor describes how a credential token is attached to an upstream
-// request. Ported from 9router transport.auth + AUTH_DESCRIPTORS.
+// AuthDescriptor describes credential attachment.
 type AuthDescriptor struct {
 	Header           string
 	Scheme           string
@@ -56,16 +52,15 @@ type AuthDescriptor struct {
 	AnthropicVersion bool
 }
 
-// Credentials is the subset of connection data the transport layer needs to
-// authenticate an upstream request.
+// Credentials is the connection-data subset the transport layer needs for auth.
 type Credentials struct {
 	ProviderSpecificData map[string]any
 	APIKey               string
 	AccessToken          string
 }
 
-// ResolveCredentials projects a connection onto the transport Credentials view,
-// applying model-level auth adaptations (such as OpenCode free tier public routing).
+// ResolveCredentials projects a connection onto Credentials, applying model-level
+// adaptations (OpenCode free-tier public routing).
 func ResolveCredentials(conn *model.ProviderConnection, providerName, modelName string) Credentials {
 	if conn == nil {
 		return Credentials{}
@@ -79,8 +74,8 @@ func ResolveCredentials(conn *model.ProviderConnection, providerName, modelName 
 		IsOpenCodeFreeModel(modelName) {
 		creds.APIKey = "public"
 	}
-	// Cline's gateway expects OAuth JWTs prefixed with "workos:"; API keys ride
-	// through untouched (see ClineAccessToken).
+	// Cline expects OAuth JWTs prefixed "workos:"; API keys ride through untouched
+	// (ClineAccessToken).
 	if providerName == "cline" || conn.Provider == "cline" {
 		if creds.APIKey != "" {
 			creds.APIKey = ClineAccessToken(creds.APIKey)
@@ -95,10 +90,7 @@ func credentialsFromConn(conn *model.ProviderConnection) Credentials {
 	return ResolveCredentials(conn, "", "")
 }
 
-// token returns the credential value to inject, preferring an API key over an
-// OAuth access token (matches 9router applyAuth: apiKey || accessToken).
-// Token returns the normalized credential value to inject, preferring an API key over an
-// OAuth access token (matches 9router applyAuth: apiKey || accessToken).
+// Token returns the normalized credential, preferring API key over OAuth access token.
 func (c Credentials) Token() string {
 	raw := c.APIKey
 	if raw == "" {
@@ -115,10 +107,9 @@ func (c Credentials) token() string {
 	return c.Token()
 }
 
-// ResolveTransport determines the effective transport for a request. baseURL and
-// apiType must be the already-resolved effective values (auth-mode override per
-// 9router#2881, plus any user connection override) so transport always agrees
-// with the format the caller selected for translation.
+// ResolveTransport requires already-effective baseURL/apiType (auth-mode override plus
+// user override) so the transport always agrees with the format the caller chose for
+// translation.
 func ResolveTransport(p ProviderInfo, baseURL, apiType string, conn *model.ProviderConnection) Transport {
 	creds := credentialsFromConn(conn)
 	// Clone default registry headers
@@ -144,11 +135,9 @@ func ResolveTransport(p ProviderInfo, baseURL, apiType string, conn *model.Provi
 		// Default: derive auth from the effective format + credential type.
 		Auth: deriveAuthDescriptor(apiType, creds),
 	}
-	// Explicit registry transport config applies only when the request follows
-	// the provider's primary path (no auth-mode base URL override, no user base
-	// URL). This is what makes dual-auth work: kimi's OAuth path keeps its
-	// declared x-api-key/kimiHeaders transport, while its apikey path (routed to
-	// the moonshot OpenAI endpoint via ApiKeyBaseURL) derives plain Bearer auth.
+	// Explicit registry transport applies only on the provider's primary path (no
+	// auth-mode or user base-URL override): kimi's OAuth path keeps x-api-key/kimiHeaders
+	// while its apikey path (ApiKeyBaseURL -> moonshot) derives plain Bearer.
 	if conn != nil && conn.Data.BaseURL == "" && !(creds.APIKey != "" && p.ApiKeyBaseURL != "") {
 		if p.URLSuffix != "" {
 			t.URLSuffix = p.URLSuffix
@@ -162,8 +151,8 @@ func ResolveTransport(p ProviderInfo, baseURL, apiType string, conn *model.Provi
 		}
 	}
 
-	// Always inherit registry AuthHooks (e.g. opencodeHeaders, kimiHeaders) even if
-	// BaseURL is overridden by the connection.
+	// AuthHooks always inherit from the registry even when the connection overrides
+	// BaseURL.
 	for _, h := range p.AuthHooks {
 		found := false
 		for _, existing := range t.Auth.Hooks {
@@ -180,10 +169,9 @@ func ResolveTransport(p ProviderInfo, baseURL, apiType string, conn *model.Provi
 	return t
 }
 
-// deriveAuthDescriptor produces the default auth descriptor for a format when the
-// registry entry declares no explicit auth. It preserves the pre-Phase-30 behavior:
-// api-key credentials follow the format convention (x-api-key for claude, ?key for
-// gemini, Bearer otherwise); OAuth access tokens default to Bearer.
+// deriveAuthDescriptor is the default when the registry declares no explicit auth
+// (pre-Phase-30 behavior): api-key follows the format convention (x-api-key claude, ?key
+// gemini, Bearer otherwise); OAuth defaults to Bearer.
 func deriveAuthDescriptor(apiType string, creds Credentials) AuthDescriptor {
 	if creds.APIKey != "" {
 		switch apiType {
@@ -196,8 +184,8 @@ func deriveAuthDescriptor(apiType string, creds Credentials) AuthDescriptor {
 	return AuthDescriptor{Header: "Authorization", Scheme: AuthBearer}
 }
 
-// BuildTransportURL constructs the upstream request URL for a transport, handling
-// urlSuffix, gemini model/verb paths, and already-full endpoint URLs.
+// BuildTransportURL handles urlSuffix, gemini model/verb paths, and already-full endpoint
+// URLs.
 func BuildTransportURL(t Transport, modelName string, stream bool) string {
 	base := strings.TrimRight(t.BaseURL, "/")
 	if base == "" {
@@ -215,8 +203,8 @@ func BuildTransportURL(t Transport, modelName string, stream bool) string {
 	return BuildChatURL(base, t.Format)
 }
 
-// ApplyAuth attaches authentication to an upstream request per the transport's
-// descriptor. Hooks run first so dynamic overlays cannot clobber the token.
+// ApplyAuth attaches auth per the descriptor; hooks run first so dynamic overlays cannot
+// clobber the token.
 func ApplyAuth(req *http.Request, t Transport, creds Credentials) {
 	for _, hook := range t.Auth.Hooks {
 		if fn, ok := authHooks[hook]; ok {
@@ -256,8 +244,7 @@ func ApplyAuth(req *http.Request, t Transport, creds Credentials) {
 	}
 }
 
-// authHooks is the registry of provider-specific header overlays. Ported from
-// 9router HEADER_HOOKS (open-sse/executors/default.js).
+// authHooks: provider header overlays.
 var authHooks = map[string]func(http.Header, Credentials){
 	"kimiHeaders":    kimiHeadersHook,
 	"claudeCLIUA":    claudeCLIUAHook,
@@ -266,11 +253,9 @@ var authHooks = map[string]func(http.Header, Credentials){
 	"copilotHeaders": copilotHeadersHook,
 }
 
-// claudeCLIUAHook stamps the live Claude Code CLI fingerprint on every
-// claude request. The registry header map carries only the bundled floor;
-// Anthropic gates newly released models on a minimum CLI version, so the
-// per-request value from claudeCLITracker (npm, refreshed in the background)
-// must win over the package-init snapshot.
+// claudeCLIUAHook stamps the live CLI fingerprint per request: Anthropic gates new models
+// on a minimum CLI version, so the npm-refreshed tracker value must win over the registry
+// map's package-init floor snapshot.
 func claudeCLIUAHook(h http.Header, _ Credentials) {
 	h.Set("User-Agent", ClaudeCodeUserAgent())
 }
@@ -300,9 +285,8 @@ func stableShortHash(prefix string, parts ...string) string {
 	return hex.EncodeToString(h.Sum(nil))[:16]
 }
 
-// kimiDeviceID returns the stored deviceId when present, else derives a stable
-// device ID from the credential token so requests/refreshes for one account do
-// not look like a new device on every call.
+// kimiDeviceID prefers the stored deviceId, else derives one from the credential token so
+// one account's requests/refreshes never look like a new device each call.
 func kimiDeviceID(psd map[string]any, seed string) string {
 	if psd != nil {
 		if id, ok := psd["deviceId"].(string); ok && strings.TrimSpace(id) != "" {
@@ -315,13 +299,11 @@ func kimiDeviceID(psd map[string]any, seed string) string {
 	return "kimi-" + uuid.New().String()[:16]
 }
 
-// kimiHeadersHook injects the X-Msh-* client fingerprint headers required by the
-// Kimi coding endpoint (CLIProxyAPI KimiTokenStorage parity). The device ID is
-// stable per connection when stored in providerSpecificData.deviceId, or derived
-// deterministically from the credential token.
+// kimiHeadersHook injects the X-Msh-* fingerprint the Kimi coding endpoint requires;
+// device ID is stored per connection or derived deterministically from the token.
 func kimiHeadersHook(h http.Header, c Credentials) {
-	// The coding backend gates on the UA prefix and reads the X-Msh-* block, so
-	// both name the official CLI rather than this gateway.
+	// The backend gates on UA prefix and reads X-Msh-*: both must name the official CLI,
+	// not this gateway.
 	applyKimiHeaders(h, kimiDeviceID(c.ProviderSpecificData, c.Token()))
 	h.Set("X-Msh-Device-Name", deviceName())
 	h.Set("X-Msh-Device-Model", deviceModel())

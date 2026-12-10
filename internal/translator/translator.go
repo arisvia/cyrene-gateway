@@ -223,7 +223,8 @@ func openAIToClaude(model string, body map[string]any, stream bool) (map[string]
 	messages, _ := body["messages"].([]any)
 	var systemParts []string
 	var claudeMessages []any
-	// Index all declared tool_calls in assistant messages to salvage orphaned tool results (9router#2237)
+	// Index all declared tool_calls in assistant messages to salvage orphaned tool
+	// results
 	declaredToolIDs := make(map[string]bool)
 	for _, m := range messages {
 		if mm, ok := m.(map[string]any); ok && mm["role"] == "assistant" {
@@ -273,8 +274,7 @@ func openAIToClaude(model string, body map[string]any, stream bool) (map[string]
 			}
 		case "tool":
 			toolCallID, _ := msg["tool_call_id"].(string)
-			// Salvage orphaned tool results: if tool calls were declared in the conversation
-			// but this result's call_id is missing (e.g. truncated away), salvage as user text (9router#2237).
+			// Orphaned tool result (call_id truncated away): salvage as user text.
 			if len(declaredToolIDs) > 0 && toolCallID != "" && !declaredToolIDs[toolCallID] {
 				content := extractText(msg["content"])
 				claudeMessages = append(claudeMessages, map[string]any{
@@ -412,8 +412,8 @@ func ApplyClaudeThinkingEffort(body map[string]any, model, effort string) {
 		return
 	}
 	if effortLower == "adaptive" || isClaudeAdaptiveThinkingModel(model) {
-		// Claude 5.x models use adaptive thinking. Sending legacy manual
-		// budget_tokens to these models causes upstream 400 responses.
+		// Claude 5.x uses adaptive thinking; legacy manual budget_tokens causes upstream
+		// 400.
 		body["thinking"] = map[string]any{
 			"type": "adaptive",
 		}
@@ -547,13 +547,13 @@ func CountClaudeCacheControl(result map[string]any) int {
 	return count
 }
 
-// AutoInjectClaudeCacheControl injects up to 3 optimal ephemeral cache_control breakpoints
-// onto an Anthropic-formatted request body when auto-caching is enabled:
-// 1. On system prompt (if long enough, >= 1000 characters).
-// 2. On the last tool definition (caching system + entire tool catalog).
-// 3. On the second-to-last user turn (caching conversation prefix up to that point).
-// If the payload already contains explicit cache_control markers, existing markers are preserved
-// and capped at 4.
+// AutoInjectClaudeCacheControl injects up to 3 ephemeral cache_control breakpoints when
+// enabled:
+//  1. system prompt (if >= 1000 characters);
+//  2. last tool definition (caches system + entire tool catalog);
+//  3. second-to-last user turn (caches the conversation prefix).
+//
+// Explicit existing markers are preserved and capped at Anthropic's hard limit of 4.
 func AutoInjectClaudeCacheControl(result map[string]any, enabled bool) {
 	if !enabled || result == nil {
 		return
@@ -566,7 +566,8 @@ func AutoInjectClaudeCacheControl(result map[string]any, enabled bool) {
 
 	ephemeral := map[string]any{"type": "ephemeral"}
 
-	// 1. System prompt: if string >= 1000 chars, convert to block array with cache_control
+	// 1. System prompt: if string >= 1000 chars, convert to block array with
+	//    cache_control
 	if sysStr, ok := result["system"].(string); ok && len(sysStr) >= 1000 && count < 4 {
 		result["system"] = []any{
 			map[string]any{
@@ -789,8 +790,7 @@ func convertMessageToClaude(msg map[string]any) map[string]any {
 }
 
 // convertToolResultContent converts OpenAI tool result content into Claude format.
-// Strings are passed through. Arrays containing text or image_url blocks are converted
-// to Claude text or image blocks (9router#5125 parity).
+// Strings pass through; text and image_url blocks become Claude text or image blocks.
 func convertToolResultContent(content any) any {
 	if content == nil {
 		return ""
@@ -883,7 +883,8 @@ func openAIToGemini(model string, body map[string]any, stream bool) (map[string]
 	}
 
 	genConfig := map[string]any{}
-	// Gemini 4 removes external sampling params (temperature/topP); forwarding them causes 400 INVALID_ARGUMENT (9router #4802 parity)
+	// Gemini 4 rejects external sampling params (temperature/topP) with 400
+	// INVALID_ARGUMENT.
 	isGem4 := isGemini4Model(model)
 	if !isGem4 {
 		if temp, ok := body["temperature"]; ok {
@@ -1049,7 +1050,7 @@ func openAIToGemini(model string, body map[string]any, stream bool) (map[string]
 		result["systemInstruction"] = map[string]any{"parts": systemParts}
 	}
 
-	// Convert tools (sanitize schemas for Gemini compatibility — 9router#2877)
+	// Convert tools (sanitize schemas for Gemini compatibility)
 	if tools, ok := body["tools"].([]any); ok && len(tools) > 0 {
 		var declarations []any
 		for _, t := range tools {
@@ -1174,9 +1175,11 @@ func convertContentToGeminiParts(content any) []any {
 }
 
 // normalizeGeminiContents ensures Gemini multi-turn conversation rules:
-// 1. Alternating turns: merges adjacent same-role messages ("user" + "user", "model" + "model").
-// 2. Initial turn: ensures conversation starts with role "user" (prepends placeholder if starting with "model").
-// 3. Drops turns with empty parts.
+//  1. Alternating turns: merges adjacent same-role messages ("user" + "user",
+//     "model" + "model").
+//  2. Initial turn: ensures conversation starts with role "user" (prepends
+//     placeholder if starting with "model").
+//  3. Drops turns with empty parts.
 func normalizeGeminiContents(contents []any, targetModel ...string) []any {
 	isGem4 := len(targetModel) > 0 && isGemini4Model(targetModel[0])
 	var out []any
@@ -1271,13 +1274,11 @@ func moveFunctionResponsesLastInAny(parts []any) []any {
 	return append(nonFR, fr...)
 }
 
-// reorderFunctionResponsesToCallOrder aligns a user turn's functionResponse
-// parts with the order of the functionCall parts in the preceding model turn.
-// Clients return parallel tool results in completion order, which can differ
-// from the call order; endpoints that pair by position (older Gemini / Vertex)
-// would then cross-bind same-name parallel results. Matching is by id first,
-// then by name FIFO for id-less parts; unmatched responses keep their relative
-// order at the end. Non-response parts keep their position.
+// ReorderFunctionResponsesToCallOrder aligns a user turn's functionResponse parts with
+// the functionCall order of the preceding model turn: endpoints that pair by position
+// (older Gemini / Vertex) would cross-bind same-name parallel results returned in
+// completion order. Matching is by id first, then name FIFO for id-less parts; unmatched
+// responses keep their relative order at the end, non-response parts keep their position.
 func ReorderFunctionResponsesToCallOrder(callParts, responseParts []any) []any {
 	type callRef struct{ id, name string }
 	var calls []callRef
@@ -1463,11 +1464,8 @@ func claudeToOpenAI(data []byte, model string) ([]byte, error) {
 		},
 	}
 
-	// Usage. Claude's input_tokens EXCLUDES cached tokens, so folding only
-	// input+output under-reports prompt size on cache-capable upstreams. Fold
-	// the cache counters in (same canonical accounting as usage.ExtractFromClaude,
-	// 9router#2873) and keep them visible via prompt_tokens_details so a client
-	// can tell a cache hit from a small prompt (9router@41606a37).
+	// Claude's input_tokens excludes cached tokens; fold the cache counters in (same
+	// accounting as usage.ExtractFromClaude) and expose them via prompt_tokens_details.
 	if usage, ok := claudeResp["usage"].(map[string]any); ok {
 		openAIResp["usage"] = claudeUsageToOpenAI(usage)
 	}

@@ -29,9 +29,8 @@ var (
 	isExplicit bool
 )
 
-// init keeps env-only secret resolution working even before explicit Init
-// (some tests rely on CYRENE_AUTH_SECRET). File persistence moves to
-// InitSecretFile so -data-dir can control where the secret lives.
+// init keeps env-only secret resolution working before explicit Init;
+// file persistence lives in InitSecretFile so -data-dir controls the location.
 func init() {
 	if env := os.Getenv("CYRENE_AUTH_SECRET"); env != "" {
 		secret = []byte(env)
@@ -197,14 +196,12 @@ func VerifyAPIKeySignature(key string) bool {
 	return verify([]byte(parts[0]), parts[1])
 }
 
-// ExtractAPIKey pulls the caller credential from the request, supporting every
-// inbound protocol surface in one shared site (AGENTS.md §7):
+// ExtractAPIKey pulls the caller credential from the request, first non-empty source
+// wins:
 //   - OpenAI / generic: "Authorization: Bearer <key>" (or a bare Authorization value)
 //   - Anthropic Messages: "x-api-key: <key>"
 //   - Google Gemini SDK: "x-goog-api-key: <key>"
 //   - Google Gemini REST: "?key=<key>" query parameter
-//
-// Precedence follows the order above; the first non-empty source wins.
 func ExtractAPIKey(r *http.Request) string {
 	if r == nil {
 		return ""
@@ -316,9 +313,8 @@ func HashPassword(password string) string {
 		base64.RawStdEncoding.EncodeToString(hash))
 }
 
-// VerifyPassword checks a password against a stored Argon2id hash. Legacy
-// HMAC-shaped hashes are no longer accepted (clean cutover; stored hashes are
-// re-hashed on password change).
+// VerifyPassword checks a password against a stored Argon2id hash;
+// legacy HMAC-shaped hashes are no longer accepted.
 func VerifyPassword(password, storedHash string) bool {
 	if !strings.HasPrefix(storedHash, "$argon2id$") {
 		return false

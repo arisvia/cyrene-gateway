@@ -28,18 +28,13 @@ export function formatCost(cost: number | undefined | null): string {
   return '$' + cost.toFixed(2)
 }
 
-// CostBasis says what a cost figure means. A zero from an unpriced row and a
-// zero from a genuinely free request look identical as numbers, so the basis has
-// to travel with the value or the panel cannot tell them apart.
+// CostBasis travels with the value: an unpriced zero and a genuinely free
+// request are numerically identical without it.
 export type CostBasis = 'metered' | 'subscription_equivalent' | 'unknown' | undefined
 
-// formatCostBasis renders a cost with its basis made explicit.
-//
-// `unknown` renders an em dash rather than $0.0000: the row was never measured,
-// and printing a zero would claim it was free. `subscription_equivalent` gets a
-// tilde, because the figure is what the tokens would have cost at list price on a
-// channel that bills a flat fee — useful for comparing channels, wrong as a
-// spend figure.
+// formatCostBasis renders a cost with its basis explicit: `unknown` shows an
+// em dash (never measured, not free); `subscription_equivalent` gets a tilde —
+// list-price equivalent on a flat-fee channel, a comparison figure, not spend.
 export function formatCostBasis(cost: number | undefined | null, basis: CostBasis): string {
   if (basis === 'unknown') return '—'
   const text = formatCost(cost)
@@ -123,10 +118,8 @@ export function formatVersion(v: string | undefined | null): string {
   return v
 }
 
-// formatReleaseDate renders a Unix stamp as a plain YYYY-MM-DD. Release dates are
-// absolute facts, not relative ones — "3 years ago" would be noise — and the ISO
-// form needs no locale table. Empty string means the catalog has no date, and the
-// caller renders nothing.
+// formatReleaseDate renders a Unix stamp as YYYY-MM-DD (absolute date, no locale
+// table); empty string means the catalog has no date and the caller renders nothing.
 export function formatReleaseDate(epochSeconds: number | undefined | null): string {
   if (!epochSeconds || epochSeconds <= 0) return ''
   const d = new Date(epochSeconds * 1000)

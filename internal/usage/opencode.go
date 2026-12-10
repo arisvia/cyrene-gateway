@@ -1,5 +1,4 @@
 // opencode.go extracts real usage/quota metrics from OpenCode Go API.
-// Ported from 9router open-sse/services/usage/opencode-go.js.
 
 package usage
 

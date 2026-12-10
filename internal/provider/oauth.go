@@ -19,7 +19,7 @@ import (
 // RefreshLeadTime is the default pre-expiry buffer for proactive refresh.
 const RefreshLeadTime = 5 * time.Minute
 
-// Per-provider refresh lead overrides (mirrors 9router REFRESH_LEAD_MS).
+// Per-provider refresh lead overrides.
 var refreshLeadOverrides = map[string]time.Duration{
 	"openai":       5 * 24 * time.Hour,
 	"kimi":         5 * time.Minute,
@@ -394,7 +394,7 @@ func RefreshCredentials(providerID string, conn *model.ProviderConnection, clien
 	return result, nil
 }
 
-// --- Phase 34: Batch 2 special refresh implementations ---
+// --- Special refresh implementations ---
 
 // refreshCodebuddy handles CodeBuddy CN/intl token refresh via X-Refresh-Token
 // header (not standard OAuth2 body). Response: { code: 0, data: { accessToken, refreshToken, expiresIn } }.
@@ -465,8 +465,8 @@ func refreshCodebuddy(providerID string, conn *model.ProviderConnection, client 
 
 // --- Copilot Multi-Step Token Exchange ---
 
-// CopilotTokenURL is the endpoint that exchanges a GitHub OAuth token for a
-// short-lived Copilot API token (9router PROVIDER_OAUTH.github.copilotTokenUrl).
+// CopilotTokenURL is the endpoint that exchanges a GitHub OAuth token for a short-lived
+// Copilot API token.
 const CopilotTokenURL = "https://api.github.com/copilot_internal/v2/token"
 
 // ExchangeCopilotToken exchanges a GitHub OAuth access token for a short-lived

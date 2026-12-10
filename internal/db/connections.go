@@ -97,18 +97,12 @@ func (d *DB) CreateConnection(c *model.ProviderConnection) error {
 	return err
 }
 
-// UpdateConnection rewrites the whole connection row. The quota-reset snapshot
-// (`providerSpecificData.quotaDeadline`) is owned by the quota sweep and persisted
-// only through UpdateConnectionProviderData, so a full-row write must not drop it:
-// OAuth completion and the admin PUT both hand back a copy read before the sweep
-// ran, and losing the deadline silently degrades quota-urgency scheduling until the
-// next hourly pass. The stored value is therefore re-applied to the row being
-// written; "incoming carries none" means "keep the stored one", never "clear it" —
-// clearing stays exclusive to the patch path, which can send an explicit null.
-// A deadline present in the incoming row still wins, so the key stays writable.
-// The CASE keeps the patch an empty object whenever there is nothing to carry over:
-// an unconditional json_object would materialize an empty providerSpecificData
-// subtree and turn a nil map into an empty one on the next read.
+// UpdateConnection rewrites the whole connection row but preserves the stored
+// providerSpecificData.quotaDeadline, owned by the quota sweep: callers hand back
+// copies read before the sweep ran, and "incoming carries none" means keep, never
+// clear (clearing is exclusive to the patch path's explicit null). An incoming
+// deadline still wins. The CASE patches an empty object when nothing carries over,
+// so a nil providerSpecificData is not materialized into an empty one.
 func (d *DB) UpdateConnection(c *model.ProviderConnection) error {
 	now := time.Now().UTC().Format(time.RFC3339)
 	data, err := json.Marshal(c.Data)

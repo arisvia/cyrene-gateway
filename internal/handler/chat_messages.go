@@ -21,9 +21,8 @@ import (
 	"github.com/arisvia/cyrene-gateway/internal/usage"
 )
 
-// Literal keys used to gate JSON decoding on the SSE passthrough path. Most
-// streamed lines carry neither, so a byte scan avoids two full unmarshals per
-// line without changing which lines get parsed.
+// Literal keys gate JSON decoding on the SSE passthrough path: most lines carry neither,
+// so a byte scan avoids two full unmarshals per line.
 var (
 	usageKey     = []byte(`"usage"`)
 	deltaKey     = []byte(`"delta"`)
@@ -51,8 +50,8 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Support inline @cg-* / @ocr-* directives and model(effort) suffixes on /v1/messages.
-	// Always scrub reasoning_effort from reqBody so native Anthropic passthrough never leaks it.
+	// Support @cg-*/@ocr-* directives and model(effort) suffixes; always scrub
+	// reasoning_effort so native Anthropic passthrough never leaks it.
 	dirRes := provider.ScrubDirectivesFromOpenAIBody(reqBody)
 	delete(reqBody, "reasoning_effort")
 	if dirRes.Model != "" {
@@ -88,11 +87,10 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	stream, _ := reqBody["stream"].(bool)
-	// Resolve the affinity key BEFORE any via-chat delegation and stamp it on
-	// the request header: the translated OpenAI body drops every session field,
-	// so the header is the only carrier into the combo and adapter pipelines.
-	// The layered resolver also covers clients (pi, opencode, ...) that carry no
-	// session field or header at all.
+	// Resolve and stamp the affinity key BEFORE via-chat delegation: the translated
+	// OpenAI body drops session fields, so the header is the only carrier into the
+	// combo/adapter pipelines (the layered resolver also covers clients with no session
+	// field at all).
 	sessionKey := resolveSessionKey(r, reqBody)
 	if sessionKey != "" && r.Header.Get("X-Cyrene-Session-ID") == "" {
 		r.Header.Set("X-Cyrene-Session-ID", sessionKey)
@@ -162,10 +160,9 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 		writeAnthropicError(w, http.StatusNotFound, fmt.Sprintf("unknown provider: %s", modelInfo.Provider))
 		return
 	}
-	// If the provider does not support native Anthropic Messages API (e.g. Qoder, Antigravity, OpenAI, DeepSeek),
-	// delegate directly to handleMessagesViaChat BEFORE selecting a connection.
-	// Calling selectAvailableConnection here and then again in handleSingleModelChat advances
-	// the round-robin counter twice per request, collapsing equal-priority load balancing.
+	// Non-native providers delegate to handleMessagesViaChat BEFORE selecting a
+	// connection: selecting here and again in handleSingleModelChat would advance
+	// round-robin twice per request and collapse equal-priority balancing.
 	if providerInfo.APIType != "anthropic" || provider.IsQoder(modelInfo.Provider) || modelInfo.Provider == "antigravity" {
 		s.handleMessagesViaChat(w, r, reqBody, modelStr, stream, effortOverride)
 		return
@@ -183,8 +180,8 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Only native Anthropic credentials enter the passthrough pool; non-native
-	// credentials stay untouched in case all native accounts fail over below.
+	// Only native credentials enter the passthrough pool; non-native ones stay untouched
+	// for the via-Chat fallback below.
 	conn := s.selectAvailableConnection(nativeConns, modelInfo.Model, nil, sessionKey)
 	if conn == nil {
 		if hasNonNativeActive {
@@ -197,8 +194,8 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 	}
 	s.tryRefreshToken(conn)
 
-	// Keep an unmutated copy before rewriting model/TokenSaver/cache_control in
-	// case every native Anthropic account fails over and delegates via Chat.
+	// Keep an unmutated copy before model/TokenSaver/cache_control rewrites for the
+	// via-Chat fallback.
 	fallbackReqBody := reqBody
 	if hasNonNativeActive {
 		fallbackReqBody = cloneJSONMap(reqBody)
@@ -212,8 +209,8 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Strip output_config.format for non-official Anthropic endpoints to prevent 400 Bad Request
-	// (Claude Code sends output_config.format json_schema for session titles which third-party gateways reject)
+	// Strip output_config.format on third-party endpoints: Claude Code's json_schema
+	// session-title requests are rejected with 400 there.
 	if modelInfo.Provider != "anthropic" && modelInfo.Provider != "claude" {
 		if oc, ok := reqBody["output_config"].(map[string]any); ok {
 			delete(oc, "format")
@@ -230,9 +227,8 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 	}
 	translatedBody, _ := json.Marshal(reqBody)
 
-	// Walk the account pool: an account-scoped failure (429/quota/5xx/transport)
-	// retries on the next account instead of failing the client — parity with the
-	// chat pipeline's failover loop.
+	// Pool walk: account-scoped failures (429/quota/5xx/transport) retry on the next
+	// account.
 	tried := map[string]bool{conn.ID: true}
 	var lastStatus int
 	var lastBody []byte
@@ -279,11 +275,9 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 	w.Write(wrapErrorWithHint(lastStatus, lastBody, modelInfo.Provider))
 }
 
-// attemptMessagesPassthrough executes one native Anthropic Messages passthrough
-// on a single account. retryable=true means the account failed in a way another
-// account might not repeat (quota, throttle, transport) and NOTHING was written
-// to w, so the caller may try the next account. retryable=false means the
-// response is complete — proxied to the client or a terminal error written.
+// attemptMessagesPassthrough runs one native Anthropic passthrough; retryable=true means
+// an account-scoped failure with NOTHING written to w (caller may hop accounts), false
+// means the response is complete.
 func (s *Server) attemptMessagesPassthrough(
 	w http.ResponseWriter,
 	r *http.Request,
@@ -296,7 +290,7 @@ func (s *Server) attemptMessagesPassthrough(
 ) (retryable bool, status int, errBody []byte) {
 	baseURL, _ := effectiveProviderTarget(providerInfo, conn)
 
-	// Phase 30: resolve transport for URL building + auth injection.
+	// Resolve transport for URL building + auth injection.
 	transport := provider.ResolveTransport(providerInfo, baseURL, "anthropic", conn)
 	targetURL := provider.BuildTransportURL(transport, modelInfo.Model, stream)
 	if targetURL == "" {
@@ -342,8 +336,8 @@ func (s *Server) attemptMessagesPassthrough(
 	resp, err := client.Do(upstreamReq)
 	if err != nil {
 		if r.Context().Err() != nil {
-			// The client hung up: never cool down an account (and cascade the
-			// failover walk) for a cancellation that no account caused.
+			// Client hangup: never cool an account (and cascade failover) for a
+			// cancellation no account caused.
 			return false, 0, nil
 		}
 		msg := sanitizeTransportError(err)
@@ -395,8 +389,8 @@ func (s *Server) attemptMessagesPassthrough(
 		}
 		s.publishRequestEvent(r, RequestEvent{Type: "request", Provider: modelInfo.Provider, Model: modelInfo.Model, Status: statusStr, Endpoint: endpoint, LatencyMs: int64(latencyMs)})
 
-		// Account-scoped failures (quota exhausted, throttled, upstream 5xx)
-		// are worth another account; request-scoped 4xx are terminal.
+		// Account-scoped failures (quota/throttle/5xx) are worth another account;
+		// request-scoped 4xx are terminal.
 		if provider.CheckFallbackError(resp.StatusCode, string(errBody), conn.Data.BackoffLevel).ShouldFallback {
 			return true, resp.StatusCode, errBody
 		}
@@ -481,10 +475,9 @@ func (s *Server) attemptMessagesPassthrough(
 			}
 			line := scanner.Bytes()
 			if data, _, ok0 := translator.ParseSSEDataLine(line); ok0 {
-				// Most lines are content_block_delta and carry no usage at all.
-				// Parsing every line twice was the dominant cost of this loop on
-				// long streams. Both keys are literal in the payload, so a byte
-				// scan gates the full unmarshal without changing behaviour.
+				// Most lines are usage-free content_block_delta: the literal-key byte
+				// scan gates the full unmarshal, which was this loop's dominant cost on
+				// long streams.
 				if bytes.Contains(data, usageKey) {
 					if u := usage.ExtractFromClaudeSSE(data); u.TotalTokens > 0 {
 						if u.PromptTokens > 0 {
@@ -496,10 +489,9 @@ func (s *Server) attemptMessagesPassthrough(
 						if u.CachedTokens > 0 {
 							totalUsage.CachedTokens = u.CachedTokens
 						}
-						// Cache-creation tokens ride inside PromptTokens but bill at
-						// the cache-write rate. Dropping them here made every
-						// streamed cache-writing turn under-bill by the difference
-						// between the two rates (opus-5: $5.00 vs $6.25 per M).
+						// Cache-creation tokens ride inside PromptTokens but bill at the
+						// cache-write rate; dropping them under-billed every
+						// cache-writing turn (opus-5: $5.00 vs $6.25 per M).
 						if u.CacheWriteTokens > 0 {
 							totalUsage.CacheWriteTokens = u.CacheWriteTokens
 						}
@@ -529,14 +521,14 @@ func (s *Server) attemptMessagesPassthrough(
 		if scanErr := scanner.Err(); scanErr != nil {
 			slog.Warn("Messages passthrough SSE scan error", "error", scanErr, "model", modelInfo.Model)
 			if uc != nil {
-				// A read interrupted by the client hanging up is a cancellation,
-				// not an upstream fault; only a genuine scan error is a 502.
+				// Client-hangup interruption is a cancellation, not an upstream fault;
+				// only a genuine scan error is a 502.
 				if ctx.Err() != nil {
 					uc.Status = 499
 				} else {
 					uc.Status = http.StatusBadGateway
-					// Without a terminal frame the client only sees the stream stop
-					// and cannot distinguish truncation from a clean end.
+					// Without a terminal frame the client cannot distinguish truncation
+					// from a clean end.
 					fmt.Fprintf(w, "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":%q}}\n\n", scanErr.Error())
 					flusher.Flush()
 				}
@@ -546,8 +538,8 @@ func (s *Server) attemptMessagesPassthrough(
 		if totalUsage.TotalTokens > 0 {
 			s.recordUsage(uc, totalUsage)
 		} else {
-			// Always account: a pure tool_use stream or a truncation before any
-			// text still consumed prompt tokens. Estimate from what was captured.
+			// Always account: tool_use-only or truncated streams still consumed prompt
+			// tokens; estimate from what was captured.
 			estimatedPrompt := len(translatedBody) / 4
 			if estimatedPrompt < 1 {
 				estimatedPrompt = 1
@@ -591,9 +583,9 @@ func (s *Server) attemptMessagesPassthrough(
 		if u.TotalTokens > 0 {
 			s.recordUsage(uc, u)
 		} else {
-			// Always account: a pure tool_use turn or a truncation before any
-			// text still consumed prompt tokens. recordUsage estimates from the
-			// prompt/response when usage is unknown, so the row never vanishes.
+			// Always account: tool_use-only or truncated turns still consumed prompt
+			// tokens; recordUsage estimates from prompt/response so the row never
+			// vanishes.
 			s.recordUsage(uc, usage.Usage{})
 		}
 		// Copy headers and body (strip hop-by-hop)
@@ -612,9 +604,8 @@ func (s *Server) attemptMessagesPassthrough(
 	return false, 0, nil
 }
 
-// copyMessagesStreamNoFlusher handles the rare ResponseWriter without a Flusher:
-// copy the raw Anthropic SSE, but still parse and account for it. A bare
-// io.Copy+return used to drop the usage row entirely.
+// copyMessagesStreamNoFlusher copies raw Anthropic SSE for a Flusher-less writer while
+// still parsing and accounting — a bare io.Copy dropped the usage row.
 func (s *Server) copyMessagesStreamNoFlusher(w http.ResponseWriter, r *http.Request, resp *http.Response, uc *usageContext) {
 	body, _ := io.ReadAll(resp.Body)
 	var totalUsage usage.Usage

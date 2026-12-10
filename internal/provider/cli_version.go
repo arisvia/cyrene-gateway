@@ -1,16 +1,10 @@
 package provider
 
-// Unified CLI & IDE client fingerprint resolution.
-//
-// Upstream coding endpoints (Anthropic OAuth, Grok Build, Kimi Code, CodeBuddy,
-// Qoder CLI, OpenCode) gate newly released models or reject stale clients by
-// User-Agent and version headers. Instead of duplicating background refreshers
-// or letting hardcoded constants rot, every npm-distributed CLI shares one
-// npmReleaseTracker:
-//   - Reading the version is lock-free and never blocks on the network.
-//   - The bundled *Floor guarantees the advertised release never drops below a
-//     verified baseline, even if the registry is unreachable or stale.
-//   - Operator env pins (CYRENE_*_VERSION) take immediate precedence.
+// Unified CLI/IDE fingerprint resolution: upstreams gate new models or reject stale
+// clients by UA/version headers. All npm-distributed CLIs share one npmReleaseTracker:
+// lock-free reads (never block on network), a bundled *Floor so the advertised release
+// never drops below a verified baseline even when npm is unreachable, and
+// CYRENE_*_VERSION env pins taking immediate precedence.
 
 import (
 	"context"

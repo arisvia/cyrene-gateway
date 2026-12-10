@@ -1,12 +1,6 @@
-// Downstream client-agent display names.
-//
-// The gateway parses the User-Agent instead of matching a catalog, so it
-// reports whatever product token the caller declared ("claude-cli",
-// "codex_cli_rs", "some-internal-runner"). Those are wire values, not display
-// names: underscores and all-lowercase look like machine output next to
-// everything else in the UI. This table only prettifies the handful seen in
-// practice; anything else falls through to a generic title-casing so a new tool
-// still renders reasonably without a gateway release.
+// Downstream client-agent display names. The gateway reports the raw UA product
+// token; this table prettifies the common ones, anything else falls through to
+// generic title-casing so new tools render reasonably without a gateway release.
 const CLIENT_DISPLAY_NAMES: Record<string, string> = {
   'claude-cli': 'Claude Code',
   codex_cli_rs: 'Codex CLI',
@@ -24,9 +18,7 @@ const CLIENT_DISPLAY_NAMES: Record<string, string> = {
   postmanruntime: 'Postman',
   insomnia: 'Insomnia',
 
-  // Identifiers written before the gateway started parsing UAs. History is not
-  // rewritten, so these rows still carry the old catalog ids and would
-  // otherwise render as "Anthropic Sdk" or "Go Http".
+  // Legacy catalog ids from before UA parsing; history rows still carry them.
   'claude-code': 'Claude Code',
   'codex-cli': 'Codex CLI',
   roocode: 'Roo Code',
@@ -61,8 +53,7 @@ export function clientDisplayName(id: string | undefined | null, t: ClientLabelT
   if (id === 'other') return t('usage.clients.other')
   const known = CLIENT_DISPLAY_NAMES[id]
   if (known) return known
-  // Unknown product: title-case the token rather than showing it raw. Dots and
-  // dashes become spaces so "my-agent" reads as "My Agent".
+  // Unknown product: title-case the token; dots/dashes become spaces.
   return id
     .replace(/[_.-]+/g, ' ')
     .split(' ')
@@ -71,8 +62,8 @@ export function clientDisplayName(id: string | undefined | null, t: ClientLabelT
     .join(' ')
 }
 
-// clientDisplayWithVersion renders the product and version together, which is
-// what a detail row needs: "Claude Code 2.0.59".
+// clientDisplayWithVersion renders product and version together, e.g. "Claude Code
+// 2.0.59".
 export function clientDisplayWithVersion(
   id: string | undefined | null,
   version: string | undefined | null,

@@ -1,6 +1,7 @@
 // 本地壁纸存储与配置管理：
 // - 大体积图片二进制/Base64：持久化于 IndexedDB ('cyrene_gateway_media' -> 'images')
-// - 轻量 UI 参数（开关、虚化度、透明度、毛玻璃等）：持久化于 localStorage ('cyrene_wallpaper_config')
+// - 轻量 UI 参数（开关、虚化度、透明度、毛玻璃等）：持久化于 localStorage
+//   ('cyrene_wallpaper_config')
 
 const DB_NAME = 'cyrene_gateway_media'
 const STORE_NAME = 'images'
@@ -119,9 +120,8 @@ export async function clearStoredWallpaper(): Promise<void> {
 }
 
 /**
- * 远程图片拉取并转为 Base64 Data URL：
- * 采用 no-referrer 策略绕过绝大部分图床/CDN 防盗链限制。
- * 若遇跨域/网络故障返回 null，由上层安全降级使用原始 URL。
+ * 远程图片拉取并转为 Base64 Data URL：no-referrer 绕过图床防盗链；
+ * 跨域/网络故障返回 null，由上层降级使用原始 URL。
  */
 export async function fetchRemoteImageDataUrl(url: string): Promise<string | null> {
   if (!url || typeof window === 'undefined') return null
@@ -147,10 +147,8 @@ export interface ProcessedWallpaper {
 }
 
 /**
- * 客户端智能降采样与压缩管道：
- * 1. 约束最大尺寸在 2560px（2K 黄金比例），防止超大原始图导致内存崩溃与卡顿；
- * 2. 导出高效 WebP/JPEG（质量 0.85），大幅缩减体积；
- * 3. 抽取 32xH 超微缩占位图（LQIP，~500 字节），存入 localStorage 用于 0ms 首屏秒开。
+ * 客户端降采样与压缩：最大边 2560px 防内存崩溃；导出 WebP/JPEG（质量 0.85）；
+ * 另抽 32px 宽 LQIP 占位图存 localStorage 供首屏秒开。
  */
 export async function processAndCompressImage(source: string): Promise<ProcessedWallpaper> {
   if (typeof window === 'undefined' || typeof document === 'undefined') {

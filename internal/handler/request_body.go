@@ -7,19 +7,13 @@ import (
 	"strconv"
 )
 
-// maxPreallocBody caps how much a Content-Length header is trusted to size the
-// read buffer. A declared length far above the real payload would otherwise let
-// a client make the gateway allocate that much up front, so anything past this
-// grows incrementally instead.
+// maxPreallocBody caps trust in Content-Length for buffer pre-sizing so a client cannot
+// force a huge up-front allocation; larger bodies grow incrementally.
 const maxPreallocBody = 8 << 20
 
-// readRequestBody reads the whole request body, pre-sizing the buffer from a
-// plausible Content-Length. A large JSON body otherwise reallocates and copies
-// on every growth step, which on a 1.6MB agent conversation is several copies
-// of the same bytes before parsing even starts.
-//
-// The length is a hint only: chunked requests have none, and a wrong value must
-// not truncate or over-read, so the body is still read to EOF.
+// readRequestBody reads the body to EOF, pre-sizing from a plausible Content-Length to
+// avoid repeated growth copies on large JSON; the length is a hint only — chunked or
+// wrong values must never truncate or over-read.
 func readRequestBody(r *http.Request) ([]byte, error) {
 	if r == nil || r.Body == nil {
 		return nil, nil

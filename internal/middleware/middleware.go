@@ -53,9 +53,8 @@ func Recovery(next http.Handler) http.Handler {
 }
 
 // SecurityHeaders applies browser hardening without forcing HTTPS on local deployments.
-// The CSP is only attached to the dashboard HTML document, where the console runs:
-// applying it globally would break the user-configurable remote wallpaper feature
-// (cross-origin fetch + <img src> in the appearance panel) and the OAuth callback page.
+// CSP is attached only to the dashboard HTML document; a global CSP would break the
+// remote wallpaper feature (cross-origin fetch + <img src>) and the OAuth callback page.
 func SecurityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()

@@ -140,9 +140,8 @@ export interface UsageStats {
   /** Non-ok outcomes, window-wide. */
   totalFailed?: number
   period?: string
-  /** Where the window totals came from: "history" (rows rescanned) or "daily"
-   *  (pre-aggregated blobs). The basis split is authoritative only for the
-   *  former; the panel uses this to explain a legacy blob's missing counts. */
+  /** Totals source: "history" (rows rescanned) or "daily" (pre-aggregated blobs).
+   *  The basis split is authoritative only for "history". */
   totalsSource?: 'history' | 'daily'
   byProvider?: Record<string, UsageDimensionItem>
   byModel?: Record<string, UsageDimensionItem>
@@ -168,10 +167,8 @@ export interface RequestDetail {
   /**
    * What `cost` means on this row:
    * - `metered`: money spent at the provider's per-token rate
-   * - `subscription_equivalent`: what the same tokens would cost at list price on
-   *   a flat-fee channel — a comparison figure, not spend
-   * - `unknown`: no rate card covered this row; `cost` is 0 because nothing was
-   *   measured, not because it was free
+   * - `subscription_equivalent`: list-price equivalent on a flat-fee channel, not spend
+   * - `unknown`: unpriced; `cost` is 0 because nothing was measured, not free
    */
   priceBasis?: 'metered' | 'subscription_equivalent' | 'unknown'
   /** Rate-card provenance, e.g. "models.dev:> 272000" for a long-context tier. */
@@ -179,10 +176,8 @@ export interface RequestDetail {
   /** Vendor whose rate card priced the row. */
   priceProvider?: string
   /**
-   * How the rate card was found: `id` for a direct (provider, model) hit, or
-   * `display_name` when the upstream id was opaque and the provider's catalog
-   * label resolved it. The latter is the one that needs explaining, since the
-   * vendor it names is not the channel's own.
+   * How the rate card was found: `id` (direct provider+model hit) or `display_name`
+   * (catalog label resolved an opaque id; the vendor named is not the channel's own).
    */
   priceVia?: 'id' | 'display_name'
   /** The catalog label a `display_name` lookup matched on. */

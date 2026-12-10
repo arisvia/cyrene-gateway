@@ -216,12 +216,9 @@ func (s *Server) handleDeleteProvider(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"ok": "true"})
 }
 
-// purgeDisabledModelsIfUnused drops provider-scoped disabled-model flags once
-// no connection of that provider remains. Disable marks are keyed by
-// provider/model and were aimed at the accounts being removed (e.g. a
-// quota-exhausted one); a freshly added connection of the same provider must
-// not silently inherit their 403s. Bare-name global disables and other
-// providers' entries are untouched.
+// purgeDisabledModelsIfUnused drops provider-scoped disable flags once the provider has
+// no connections left, so a fresh connection does not inherit the removed accounts' 403s;
+// bare-name global disables and other providers stay untouched.
 func (s *Server) purgeDisabledModelsIfUnused(providerID string) {
 	conns, err := s.DB.ListConnections()
 	if err != nil {
@@ -271,9 +268,8 @@ func (s *Server) handleResetProviderStatus(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusOK, conn.ToDTO())
 }
 
-// requireKnownAuthType guards the two connection write boundaries. An arbitrary
-// authType stores a row no credential resolver can serve, and nothing repairs it
-// later, so the typo has to fail here rather than surface as a dead connection.
+// requireKnownAuthType guards both connection write boundaries: an unknown authType
+// stores a row no resolver can serve and nothing repairs later, so it must fail here.
 func requireKnownAuthType(w http.ResponseWriter, authType string) bool {
 	switch authType {
 	case "api-key", "oauth", "access_token":

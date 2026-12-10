@@ -1,16 +1,9 @@
 package model
 
-// Pricing backfill from the models.dev catalog. This is deliberately separate
-// from the flat metadata catalog in models_dev.go: that one collapses every
-// provider into one lowercase-id map (first provider in sort order wins), which
-// is harmless for a context window but wrong for money. The same id is published
-// by up to 33 providers at different rates — claude-opus-5 ranges from $5 to
-// $1.17 per million input tokens — so a flat table would bill some connections
-// against a reseller's price and others against a first-party one, and the
-// choice would be decided by the provider id's alphabetical position.
-//
-// The index here is keyed by (provider, model) and resolves through
-// canonical_model_id, so a resold id bills at the first-party rate it points at.
+// Pricing backfill from the models.dev catalog, keyed by (provider, model):
+// the same id sells at different rates per provider, so the flat one-card-per-id
+// metadata catalog in models_dev.go must not decide prices.
+// canonical_model_id is resolved only in the unmapped-channel fallback.
 
 import (
 	"encoding/json"
@@ -28,12 +21,9 @@ var PricingURL = "https://models.dev/api.json"
 
 const pricingCacheTTL = 24 * time.Hour
 
-// PriceTier is one long-context rate bracket. Size is the prompt-token threshold
-// the tier applies *above*: a request whose prompt exceeds Size bills at these
-// rates instead of the base ones.
+// PriceTier is one long-context rate bracket, applied when the prompt exceeds Size.
 type PriceTier struct {
-	// Size is the exclusive lower bound in prompt tokens. The base cost applies
-	// at or below it.
+	// Size is the exclusive prompt-token lower bound; at or below it, base rates apply.
 	Size        int     `json:"size"`
 	Input       float64 `json:"input,omitempty"`
 	Output      float64 `json:"output,omitempty"`
@@ -44,8 +34,8 @@ type PriceTier struct {
 	AudioOutput float64 `json:"output_audio,omitempty"`
 }
 
-// hasAny reports whether the tier carries at least one usable rate. models.dev
-// publishes tiers that omit cache_write for providers that do not bill it.
+// hasAny reports whether the tier carries at least one usable rate (models.dev omits
+// cache_write for some providers).
 func (t PriceTier) hasAny() bool {
 	return t.Input > 0 || t.Output > 0 || t.CacheRead > 0 || t.CacheWrite > 0
 }
@@ -55,16 +45,13 @@ func (t PriceTier) hasAny() bool {
 type ModelPrice struct {
 	Provider string `json:"provider"`
 	Model    string `json:"model"`
-	// Name is models.dev's human-readable name for this model. It is what lets an
-	// opaque upstream id resolve: Qoder routes under "qmodel_latest" and labels it
-	// "Qwen4-Max", which is a real models.dev entry.
+	// Name is models.dev's human-readable name; it lets an opaque upstream id
+	// (e.g. Qoder's "qmodel_latest") resolve through its display name.
 	Name string `json:"name,omitempty"`
 	// Canonical is the first-party "provider/model" this entry resolves to, empty
 	// when models.dev publishes no canonical id for it.
 	Canonical string `json:"canonical,omitempty"`
-	// Base rates. Zero means models.dev does not publish that component, which is
-	// not the same as "free" — a zero rate for an unpriced channel must not be
-	// reported as $0.
+	// Base rates; zero means unpublished, not free — never report it as $0.
 	Input       float64 `json:"input,omitempty"`
 	Output      float64 `json:"output,omitempty"`
 	CacheRead   float64 `json:"cache_read,omitempty"`
@@ -76,9 +63,8 @@ type ModelPrice struct {
 	Tiers []PriceTier `json:"tiers,omitempty"`
 }
 
-// known reports whether the card carries a usable input or output rate. Without
-// one there is nothing to bill against and the lookup must report a miss rather
-// than return a confident $0.
+// known reports whether the card has a usable input or output rate; without one a lookup
+// must miss, not report $0.
 func (p ModelPrice) known() bool {
 	return p.Input > 0 || p.Output > 0
 }
@@ -87,15 +73,14 @@ var (
 	pricingMu      sync.RWMutex
 	pricingCache   map[string]ModelPrice // key: "provider\x00model", both lowercase
 	pricingByModel map[string]ModelPrice // key: lowercase model id, best provider wins
-	// pricingByName is keyed by the normalized display name, for providers that
-	// route under an opaque id and label it with the real model name.
+	// pricingByName is keyed by normalized display name, for opaque upstream ids.
 	pricingByName  map[string]ModelPrice
 	pricingFetched time.Time
 	pricingFetchMu sync.Mutex
 )
 
-// rankProvider scores a provider for the by-model index: first-party vendors win,
-// and ties break lexicographically so the winner never depends on map order.
+// rankProvider scores a provider: first-party wins, ties break lexicographically so map
+// order never decides.
 func rankProvider(p ModelPrice) (int, string) {
 	name := strings.ToLower(p.Provider)
 	if firstPartyVendors[name] {
@@ -104,13 +89,9 @@ func rankProvider(p ModelPrice) (int, string) {
 	return 1, name
 }
 
-// buildModelIndex picks one rate card per model id, preferring a first-party
-// vendor and otherwise the lexicographically first provider with a usable rate.
-//
-// It is built once per catalog load so the unmapped-channel fallback is a map
-// hit instead of a scan: the catalog carries ~10k entries and the old loop ran
-// on every request, which is a per-request cost for a table that only changes
-// once a day.
+// buildModelIndex picks one rate card per model id: first-party vendor first,
+// else the lexicographically first provider with a usable rate. Built once per
+// catalog load so the unmapped-channel fallback is a map hit, not a scan.
 func buildModelIndex(cat map[string]ModelPrice) map[string]ModelPrice {
 	idx := make(map[string]ModelPrice, len(cat))
 	for _, p := range cat {
@@ -132,20 +113,15 @@ func buildModelIndex(cat map[string]ModelPrice) map[string]ModelPrice {
 	return idx
 }
 
-// normalizeModelName folds a display name to its comparison form: lowercased,
-// spaces to dashes. Same normalization models_dev.go applies to names, so a name
-// that resolves metadata there resolves pricing here.
+// normalizeModelName lowercases and turns spaces into dashes, matching models_dev.go's
+// name normalization.
 func normalizeModelName(s string) string {
 	return strings.ReplaceAll(strings.ToLower(strings.TrimSpace(s)), " ", "-")
 }
 
-// buildNameIndex picks one rate card per display name, preferring a first-party
-// vendor and otherwise the lexicographically first provider with a usable rate.
-//
-// Unlike the metadata catalog's name resolution, this index is consulted only for
-// an exact normalized match. A containment match would let "Qwen4-Max" price
-// against "Qwen4-Max-Preview", and a plausible price for the wrong model is worse
-// than no price at all.
+// buildNameIndex picks one rate card per display name: first-party vendor first,
+// else the lexicographically first provider with a usable rate.
+// Consulted only for an exact normalized match — never containment.
 func buildNameIndex(cat map[string]ModelPrice) map[string]ModelPrice {
 	idx := make(map[string]ModelPrice, len(cat))
 	for _, p := range cat {
@@ -204,10 +180,8 @@ type pricingProvider struct {
 					Size int    `json:"size"`
 				} `json:"tier"`
 			} `json:"tiers"`
-			// ContextOver200k is the legacy flat spelling of a single 200K tier.
-			// Only used when Tiers is absent: its threshold is baked into the field
-			// name, so OpenAI's real 272K bracket would be billed from 200K if this
-			// were preferred.
+			// ContextOver200k is the legacy single 200K tier; used only when Tiers
+			// is absent, since its baked-in threshold can differ from the real bracket.
 			ContextOver200k *struct {
 				Input       float64 `json:"input"`
 				Output      float64 `json:"output"`
@@ -226,9 +200,7 @@ type pricingProvider struct {
 // error.
 func LoadPricingCatalog(client *http.Client) (map[string]ModelPrice, time.Time, error) {
 	if client == nil {
-		// Fail closed, for the same reason LoadModelsDevCatalog does: a bare
-		// http.Client here would bypass the SSRF guard for any caller that forgets
-		// to inject the pinned one.
+		// Fail closed: a bare http.Client would bypass the SSRF guard.
 		return nil, time.Time{}, fmt.Errorf("pricing catalog requires an SSRF-pinned HTTP client")
 	}
 
@@ -266,9 +238,7 @@ func LoadPricingCatalog(client *http.Client) (map[string]ModelPrice, time.Time, 
 	}
 
 	catalog := make(map[string]ModelPrice, 4096)
-	// Deterministic iteration: same id under several providers must resolve the
-	// same way on every fetch, or a cached and a freshly downloaded catalog would
-	// disagree about the rate.
+	// Deterministic iteration: duplicate ids must resolve identically on every fetch.
 	providerIDs := make([]string, 0, len(providers))
 	for id := range providers {
 		providerIDs = append(providerIDs, id)
@@ -337,27 +307,18 @@ func pricingStale() map[string]ModelPrice {
 	return pricingCache
 }
 
-// gatewayProviderToModelsDev maps a gateway channel id onto the models.dev
-// providers that publish its rates, most authoritative first. Most channels are
-// named after the vendor they proxy and need no entry; the ones here are relabels
-// (an IDE or CLI brand selling another vendor's models), regional variants, or
-// channels that serve models from more than one vendor.
-//
-// The list is ordered by preference: the first entry with a usable card for the
-// model wins, so a channel serving several vendors resolves each model to the
-// right one instead of falling through to a reseller.
+// gatewayProviderToModelsDev maps relabeled, regional or multi-vendor channel ids
+// onto models.dev providers, most authoritative first: the first entry with a
+// usable card for the model wins. Channels named after their vendor need no entry.
 var gatewayProviderToModelsDev = map[string][]string{
 	"claude": {"anthropic"},
-	// Antigravity serves both Gemini and Claude, and google publishes no claude
-	// ids at all. Listing anthropic keeps its Claude traffic off the by-model
-	// fallback, where a reseller card could win the tie-break.
+	// Antigravity serves Gemini and Claude; google publishes no claude ids.
 	"antigravity": {"google", "anthropic"},
 	"gemini":      {"google"},
 	"vertex":      {"google-vertex", "anthropic"},
 	"github":      {"github-copilot"},
 	"kimi":        {"moonshotai"},
-	// zhipuai is the first party; zai is a reseller publishing the same 19 ids at
-	// roughly double the rate (zai/glm-4.5v 0.6/1.8 vs zhipuai 0.29879/0.89637).
+	// zhipuai is the first party; zai resells the same ids at higher rates.
 	"glm":              {"zhipuai", "zai"},
 	"glm-cn":           {"zhipuai", "zai"},
 	"grok-cli":         {"xai"},
@@ -367,11 +328,9 @@ var gatewayProviderToModelsDev = map[string][]string{
 	"custom-anthropic": {"anthropic"},
 }
 
-// modelsDevProvidersFor returns the models.dev provider ids to try for a gateway
-// channel, most specific first. The channel's own id is always included last so
-// a channel that matches models.dev by name (openai, deepseek, mistral, groq,
-// cerebras, perplexity, cohere, openrouter, nvidia, together, fireworks,
-// deepinfra, xai) resolves without an entry in the map above.
+// modelsDevProvidersFor returns the provider ids to try, most specific first; the
+// channel's own id is always appended last so vendor-named channels resolve without a map
+// entry.
 func modelsDevProvidersFor(provider string) []string {
 	lower := strings.ToLower(provider)
 	mapped := gatewayProviderToModelsDev[lower]
@@ -383,25 +342,13 @@ func modelsDevProvidersFor(provider string) []string {
 	return out
 }
 
-// LookupPrice resolves a gateway (provider, model) pair to a rate card.
+// LookupPrice resolves a gateway (provider, model) pair to a rate card, in order:
+//  1. the channel's own card, under the id as sent and with any provider prefix stripped;
+//  2. nothing, when models.dev knows the channel but it does not publish this model;
+//  3. the by-model index through canonical_model_id, for channels models.dev
+//     never indexed.
 //
-// Resolution order:
-//  1. The channel's own card, under the id exactly as sent and again with any
-//     provider prefix stripped. Authoritative: the operator is billed by this
-//     provider, so this is the honest estimate even when the provider is a
-//     reseller. The unstripped form matters because some channels publish their
-//     cards under vendor-prefixed ids ("z-ai/glm-5.2"), and stripping first
-//     made those cards unreachable — openrouter's whole catalog then fell
-//     through to whatever another vendor charged for the bare id.
-//  2. A miss, when the channel is known to models.dev but does not publish this
-//     model. Borrowing another vendor's rate here would put a plausible number on
-//     a request that never happened.
-//  3. For a channel models.dev has never heard of (Qoder, CodeBuddy, Cline,
-//     KiloCode, Cursor and the other IDE brands), the by-model index, resolved
-//     through canonical_model_id so the answer is the vendor's own rate.
-//
-// A miss is a miss: this never invents a rate from a family or a name match,
-// because a plausible-looking price for the wrong model is worse than none.
+// A miss stays a miss: no rate is ever guessed from a family or name match.
 func LookupPrice(provider, modelID string) (ModelPrice, bool) {
 	pricingMu.RLock()
 	cat, byModel := pricingCache, pricingByModel
@@ -416,16 +363,9 @@ func LookupPrice(provider, modelID string) (ModelPrice, bool) {
 	}
 	pids := modelsDevProvidersFor(provider)
 
-	// 1. The channel's own card wins outright.
-	//
-	// canonical_model_id is deliberately NOT followed here. When the mapped
-	// provider is itself a reseller (glm→zai, alicode→alibaba, openrouter,
-	// opencode…), the canonical hop discards the rate the operator is actually
-	// billed at and substitutes a different vendor's — measured at 165 ids across
-	// 11 channels switching vendor, e.g. zai/glm-5 $1.00/$3.20 becoming
-	// zhipuai $0.59758/$2.68911. The operator pays the reseller, so the reseller's
-	// card is the honest estimate. Canonical resolution belongs only to the
-	// fallback below, where there is no channel card to honour.
+	// 1. The channel's own card wins outright; canonical_model_id is deliberately NOT
+	//    followed here — the operator is billed by this provider even when it is a
+	//    reseller. Canonical resolution belongs only to the fallback in step 3.
 	for _, id := range dedupeIDs(modelID, bare) {
 		for _, pid := range pids {
 			if p, ok := cat[pricingKey(pid, id)]; ok && p.known() {
@@ -434,10 +374,8 @@ func LookupPrice(provider, modelID string) (ModelPrice, bool) {
 		}
 	}
 
-	// 2. The channel is known to models.dev but has no card for this model. Two
-	// cases, both a miss: the card exists with no usable rate, or the channel
-	// simply does not publish this id. Falling through to the by-model index here
-	// would price a routing mistake at another vendor's rate.
+	// 2. Known channel without a usable card for this model: a miss, never the by-model
+	//    index — that would price a routing mistake at another vendor's rate.
 	for _, id := range dedupeIDs(modelID, bare) {
 		for _, pid := range pids {
 			if _, ok := cat[pricingKey(pid, id)]; ok {
@@ -449,9 +387,8 @@ func LookupPrice(provider, modelID string) (ModelPrice, bool) {
 		return ModelPrice{}, false
 	}
 
-	// 3. The channel is unknown to models.dev, so a foreign card is the only
-	// evidence available; canonical resolution makes it the vendor's own rate
-	// rather than a reseller's.
+	// 3. Unknown channel: the by-model index, canonical-resolved to the vendor's own
+	//    rate.
 	if p, ok := byModel[strings.ToLower(bare)]; ok {
 		if canon, ok := resolveCanonical(cat, p); ok {
 			return canon, true
@@ -463,9 +400,7 @@ func LookupPrice(provider, modelID string) (ModelPrice, bool) {
 	return ModelPrice{}, false
 }
 
-// dedupeIDs returns the id forms to try, longest-context first and without
-// repeating one: the id exactly as sent, then the prefix-stripped form when it
-// differs.
+// dedupeIDs returns the id as sent, then the prefix-stripped form when it differs.
 func dedupeIDs(modelID, bare string) []string {
 	if bare == "" || bare == modelID {
 		return []string{modelID}
@@ -473,11 +408,9 @@ func dedupeIDs(modelID, bare string) []string {
 	return []string{modelID, bare}
 }
 
-// ChannelKnownToCatalog reports whether models.dev publishes anything at all for
-// this gateway channel. The display-name fallback has to respect it: a channel
-// models.dev knows is expected to answer for its own models and only its own, so
-// a model it does not publish is a routing mistake and must stay unpriced
-// instead of being rescued by a global name index.
+// ChannelKnownToCatalog reports whether models.dev publishes anything for this channel.
+// A known channel's unpublished model is a routing mistake and must stay unpriced,
+// not be rescued by a global name index.
 func ChannelKnownToCatalog(provider string) bool {
 	pricingMu.RLock()
 	cat := pricingCache
@@ -485,18 +418,9 @@ func ChannelKnownToCatalog(provider string) bool {
 	return channelKnownToCatalog(cat, provider)
 }
 
-// LookupPriceByDisplayName resolves a rate card from the human-readable name a
-// provider labels an opaque id with.
-//
-// Some channels route under ids that mean nothing outside their own catalog —
-// Qoder sends "qmodel_latest", "mmodel_latest" and "kmodel_latest" — and carry the
-// real model name in their catalog's display_name. Those names are genuine
-// models.dev entries ("Qwen4-Max", "MiniMax-M4", "Kimi-K3.1-Pro"), so resolving
-// through the name is what makes such traffic priceable at all.
-//
-// The match is exact after normalization and nothing else. Containment would let
-// a name resolve against a longer one, and a plausible price for the wrong model
-// is worse than no price.
+// LookupPriceByDisplayName resolves a rate card from the display name a provider
+// labels an opaque id with (e.g. Qoder's "qmodel_latest" labelled "Qwen4-Max").
+// The match is exact after normalization — never containment.
 func LookupPriceByDisplayName(displayName string) (ModelPrice, bool) {
 	key := normalizeModelName(displayName)
 	if key == "" {
@@ -518,14 +442,8 @@ func LookupPriceByDisplayName(displayName string) (ModelPrice, bool) {
 	return p, p.known()
 }
 
-// channelKnownToCatalog reports whether models.dev publishes anything at all for
-// this gateway channel. A known channel is expected to answer for its own models
-// and only its own; an unknown one (an IDE brand models.dev has never indexed)
-// has to borrow, which is what the by-model fallback is for.
-//
-// The prefix scan is a cold path — it runs only when the channel has no card for
-// the requested model, and the catalog changes once a day — so it is not worth
-// maintaining a second provider-keyed index for it.
+// channelKnownToCatalog reports whether models.dev publishes anything for this channel.
+// A prefix scan suffices: it is a cold path, run only when the channel has no card.
 func channelKnownToCatalog(cat map[string]ModelPrice, provider string) bool {
 	for _, pid := range modelsDevProvidersFor(provider) {
 		prefix := strings.ToLower(pid) + "\x00"
@@ -538,28 +456,24 @@ func channelKnownToCatalog(cat map[string]ModelPrice, provider string) bool {
 	return false
 }
 
-// firstPartyVendors are the upstream vendors themselves. Used only to break ties
-// when an unmapped channel's model id is published by several providers.
-//
-// Every entry must be a vendor that publishes its own models, not a reseller or
-// an aggregator: a missing vendor silently loses the tie-break to whichever
-// reseller sorts first, which is how a 2x over-estimate reaches the dashboard.
+// firstPartyVendors breaks ties when several providers publish one model id.
+// Entries must be vendors publishing their own models, never resellers or
+// aggregators: a missing vendor loses the tie-break to a reseller's higher rate.
 var firstPartyVendors = map[string]bool{
 	"anthropic": true, "openai": true, "google": true, "google-vertex": true,
 	"deepseek": true, "moonshotai": true, "zhipuai": true, "zai": true, "xai": true,
 	"mistral": true, "cohere": true, "groq": true, "cerebras": true,
 	"perplexity": true, "alibaba": true, "alibaba-cn": true,
 	"github-copilot": true, "nvidia": true, "together": true, "fireworks": true,
-	// Vendors that were missing and lost the tie-break to a reseller.
+	// Vendors added after losing tie-breaks to resellers.
 	"minimax": true, "minimax-cn": true, "meta": true, "xiaomi": true,
 	"amazon": true, "tencent-tokenhub": true, "ibm": true, "bytedance-seed": true,
 	"qwen": true, "inception": true, "ai21": true, "baidu": true,
 }
 
-// resolveCanonical follows canonical_model_id to the first-party entry. It
-// returns false when the entry has no canonical id, when the target is absent
-// from the catalog, or when the target carries no usable rate — in every one of
-// those cases the caller's own entry is the better answer.
+// resolveCanonical follows canonical_model_id to the first-party entry; false when the id
+// is absent or malformed, or the target is missing or unpriced — then the caller's own
+// entry stands.
 func resolveCanonical(cat map[string]ModelPrice, p ModelPrice) (ModelPrice, bool) {
 	if p.Canonical == "" {
 		return ModelPrice{}, false
@@ -579,15 +493,14 @@ func resolveCanonical(cat map[string]ModelPrice, p ModelPrice) (ModelPrice, bool
 type CostInput struct {
 	PromptTokens     int
 	CompletionTokens int
-	// CachedTokens is the portion of PromptTokens the upstream reported as served
-	// from cache (cache_read_input_tokens). Billed at the cache-read rate.
+	// CachedTokens is the cached portion of PromptTokens (cache_read_input_tokens),
+	// billed at the cache-read rate.
 	CachedTokens int
 	// CacheWriteTokens is the portion written to cache this turn
 	// (cache_creation_input_tokens). Billed at the cache-write rate.
 	CacheWriteTokens int
-	// ReasoningTokens is reported for visibility; models.dev publishes a separate
-	// reasoning rate for only 203 of 10k models, so output is normally billed at
-	// the plain output rate.
+	// ReasoningTokens is visibility-only; output is normally billed at the plain output
+	// rate.
 	ReasoningTokens int
 }
 
@@ -601,16 +514,9 @@ type CostResult struct {
 	Source string
 }
 
-// EstimateCost prices one request in USD.
-//
-// Long-context tiers apply to the whole request, not per token: providers switch
-// the rate for every token once the prompt crosses the bracket, which is why
-// Tier is selected by prompt size and then applied uniformly.
-//
-// Cached and cache-write tokens are subtracted from the plain input count before
-// billing, because the upstream totals already include them (Anthropic's
-// input_tokens excludes cache reads but Gemini's promptTokenCount includes them,
-// and the gateway normalizes to the inclusive form).
+// EstimateCost prices one request in USD. The tier is selected by prompt size and
+// applied to the whole request, not per token. Cached and cache-write tokens are
+// subtracted from plain input first: PromptTokens is normalized to include them.
 func EstimateCost(p ModelPrice, in CostInput) CostResult {
 	if !p.known() {
 		return CostResult{}
@@ -679,9 +585,8 @@ func tierCacheWrite(t *PriceTier) float64 {
 	return t.CacheWrite
 }
 
-// selectTier picks the highest bracket the prompt has crossed. Tiers are sorted
-// ascending, so the last one with Size below the prompt wins; a prompt at or
-// below every bracket bills at base rates.
+// selectTier picks the highest bracket the prompt exceeds; Tiers are sorted
+// ascending, and a prompt at or below every bracket bills at base rates.
 func selectTier(p ModelPrice, promptTokens int) *PriceTier {
 	var chosen *PriceTier
 	for i := range p.Tiers {
@@ -708,15 +613,12 @@ func SetPricingCatalog(catalog map[string]ModelPrice) {
 	SetPricingCatalogAt(catalog, time.Now())
 }
 
-// SetPricingCatalogAt installs rate cards together with the instant they were
-// fetched, so restoring from disk does not reset the TTL (same reason
-// SetModelsDevCatalogAt exists).
+// SetPricingCatalogAt installs rate cards with their fetch instant so restoring from disk
+// does not reset the TTL.
 func SetPricingCatalogAt(catalog map[string]ModelPrice, fetchedAt time.Time) {
 	pricingMu.Lock()
 	pricingCache = catalog
-	// This is the path a restart takes to restore from SQLite, so the index has
-	// to be rebuilt here too — otherwise the by-model fallback silently stops
-	// resolving for unmapped channels until the next network refresh.
+	// Rebuild the indexes here too: this is the restart/restore path for them.
 	pricingByModel = buildModelIndex(catalog)
 	pricingByName = buildNameIndex(catalog)
 	pricingFetched = fetchedAt
@@ -737,16 +639,15 @@ func PricingFetchedAt() time.Time {
 	return pricingFetched
 }
 
-// GetPricingCatalog returns the live in-memory rate cards. The map is shared,
-// not copied, and must be treated as read-only.
+// GetPricingCatalog returns the live rate-card map, shared not copied: treat it as
+// read-only.
 func GetPricingCatalog() map[string]ModelPrice {
 	pricingMu.RLock()
 	defer pricingMu.RUnlock()
 	return pricingCache
 }
 
-// pricingCachePayload is the persisted rate-card layout: entries plus the fetch
-// stamp.
+// pricingCachePayload is the persisted rate-card layout: entries plus fetch stamp.
 type pricingCachePayload struct {
 	FetchedAt time.Time             `json:"fetched_at"`
 	Entries   map[string]ModelPrice `json:"entries"`
@@ -761,8 +662,8 @@ func EncodePricingCache(entries map[string]ModelPrice, fetchedAt time.Time) (str
 	return string(data), nil
 }
 
-// DecodePricingCache parses a persisted rate-card envelope, rejecting payloads
-// missing entries or the fetch stamp so an old layout refreshes cleanly.
+// DecodePricingCache parses a persisted envelope; missing entries or fetch stamp are
+// rejected so old layouts refresh.
 func DecodePricingCache(raw string) (map[string]ModelPrice, time.Time, error) {
 	var payload pricingCachePayload
 	if err := json.Unmarshal([]byte(raw), &payload); err != nil {

@@ -18,11 +18,8 @@ import (
 	"github.com/arisvia/cyrene-gateway/internal/provider"
 )
 
-// clientModelEntry is one published model on the client-facing /v1 surface.
-// Naming follows the two ecosystems this gateway serves at once: `name` is the
-// spelling OpenAI-compatible discoverers read, `display_name` is Anthropic's own
-// field. Both carry the same value so neither family falls back to the raw
-// "provider/model" id as its label.
+// clientModelEntry is one published /v1 model; Name (OpenAI) and DisplayName (Anthropic)
+// carry the same value so neither SDK falls back to the raw "provider/model" id.
 type clientModelEntry struct {
 	ID            string   `json:"id"`
 	Object        string   `json:"object"`
@@ -33,8 +30,8 @@ type clientModelEntry struct {
 	Modalities    []string `json:"modalities,omitempty"`
 	ContextLength int      `json:"context_length,omitempty"`
 	MaxOutput     int      `json:"max_output_tokens,omitempty"`
-	// Created is the model's public release stamp in Unix seconds, taken from the
-	// models.dev catalog. Omitted when the catalog has no date for that model.
+	// Created is the models.dev public release stamp in Unix seconds; omitted when the
+	// catalog has no date.
 	Created int64 `json:"created,omitempty"`
 }
 
@@ -67,10 +64,8 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleModelRetrieve serves GET /v1/models/{id} — the retrieve call both the
-// OpenAI and Anthropic SDKs issue after listing. It reuses the very same builder
-// as the list endpoint, so retrieving a model the client just saw returns
-// byte-identical fields instead of a second, drifting definition.
+// handleModelRetrieve serves GET /v1/models/{id} via the same builder as the list
+// endpoint, so retrieved fields are byte-identical to what the client just listed.
 func (s *Server) handleModelRetrieve(w http.ResponseWriter, r *http.Request) {
 	wanted := r.PathValue("id")
 	models, err := s.buildClientModels()
@@ -83,8 +78,8 @@ func (s *Server) handleModelRetrieve(w http.ResponseWriter, r *http.Request) {
 	entry, found := lookupClientModel(models, wanted, func(m clientModelEntry) bool {
 		return modelAllowedForRequest(r, m.ID)
 	})
-	// A key scoped to specific models must not learn about the ones it cannot
-	// call, so a scoped-out model reports the same 404 as an unknown one.
+	// A scoped-out model must report the same 404 as an unknown one so scoped keys cannot
+	// probe model existence.
 	if found && !modelAllowedForRequest(r, entry.ID) {
 		found = false
 	}
@@ -95,26 +90,17 @@ func (s *Server) handleModelRetrieve(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, entry)
 }
 
-// lookupClientModel resolves a retrieve id against the published list: the exact
-// "provider/model" id first, then a bare model id. Bare names take the first
-// match in list order, which is registry-priority order — the same order
-// provider.RegistryOrder gives the router, so retrieving a bare name describes the
-// connection that will actually answer the next completion.
-//
-// `allowed` (nil for everything) only filters the bare pass. A qualified id is
-// answered verbatim because its owner is explicit: skipping to another provider's
-// same-named model would answer a question nobody asked. In the bare pass,
-// however, stopping at the first candidate made a scoped key 404 on a model its
-// own list showed — the deny must move on to the next sibling, not end the walk.
+// lookupClientModel matches the exact qualified id first (answered verbatim, `allowed`
+// ignored — the owner is explicit), then bare ids in registry-priority list order
+// (provider.RegistryOrder, the router's order), skipping denied candidates instead of
+// stopping so scoped keys still resolve models their own list shows.
 func lookupClientModel(models []clientModelEntry, wanted string, allowed func(clientModelEntry) bool) (clientModelEntry, bool) {
 	if wanted == "" {
 		return clientModelEntry{}, false
 	}
-	// Match the way the router matches: the reasoning-effort suffix and the
-	// context-window marker never name a different model, and ids compare
-	// case-insensitively. Without this, models.retrieve("GPT-4O") or
-	// "openai/gpt-4o(high)" 404s on an entry that /v1/models advertises and that a
-	// completion would serve from the very same connection.
+	// Match router spelling rules (effort suffix / context marker stripped,
+	// case-insensitive) so retrieve never 404s a model the list advertises and
+	// completions serve.
 	wanted = stripModelSpelling(wanted)
 	for _, m := range models {
 		if strings.EqualFold(m.ID, wanted) {
@@ -134,10 +120,9 @@ func lookupClientModel(models []clientModelEntry, wanted string, allowed func(cl
 	return clientModelEntry{}, false
 }
 
-// stripModelSpelling removes the decorations a client may hang on a model string
-// that do not identify a different model. It is the same reduction the routing
-// path applies (provider.ExtractModelReasoningEffort), so listing, retrieval and
-// dispatch agree on which model a string names.
+// stripModelSpelling applies the router's own reduction
+// (provider.ExtractModelReasoningEffort) so listing, retrieval and dispatch agree on
+// which model a string names.
 func stripModelSpelling(modelStr string) string {
 	clean, _ := provider.ExtractModelReasoningEffort(modelStr)
 	return clean
@@ -153,10 +138,8 @@ func writeModelNotFound(w http.ResponseWriter, id string) {
 	})
 }
 
-// geminiModel is one entry of Google's model listing schema. It is a different
-// wire shape from clientModelEntry — resource names, camelCase limits and a
-// method list — so it is derived from the same published entry instead of the
-// /v1 handlers growing a second set of conditionals.
+// geminiModel is Google's listing wire shape (resource names, camelCase limits, method
+// list), derived from the same published clientModelEntry.
 type geminiModel struct {
 	Name                       string   `json:"name"`
 	DisplayName                string   `json:"displayName,omitempty"`
@@ -165,9 +148,8 @@ type geminiModel struct {
 	SupportedGenerationMethods []string `json:"supportedGenerationMethods"`
 }
 
-// geminiMethodsFor maps our capability tags onto the operations Google
-// advertises. Image generators have no token counting in the Gemini API, and
-// embedding models answer only the embed RPCs.
+// geminiMethodsFor maps capability tags to Google's operations: image generators have no
+// countTokens in the Gemini API; embedding models answer only the embed RPCs.
 func geminiMethodsFor(capabilities []string) []string {
 	switch {
 	case slices.Contains(capabilities, "embeddings"):
@@ -180,10 +162,9 @@ func geminiMethodsFor(capabilities []string) []string {
 }
 
 func toGeminiModel(m clientModelEntry) geminiModel {
-	// The resource name carries the qualified id, because that is what our
-	// generation routes accept: handleGeminiGenerateContent strips the leading
-	// "models/" and then resolves "provider/model". A client that lists here and
-	// generates from the returned name therefore reaches the same connection.
+	// Keep the qualified id in the resource name: handleGeminiGenerateContent strips
+	// "models/" and resolves "provider/model", so listing then generating reaches the
+	// same connection.
 	return geminiModel{
 		Name:                       "models/" + m.ID,
 		DisplayName:                m.DisplayName,
@@ -211,9 +192,8 @@ func (s *Server) handleGeminiModels(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"models": out})
 }
 
-// handleGeminiModelRetrieve serves GET /v1beta/models/{model}. Clients pass back
-// the resource name they listed ("models/<provider>/<id>"), which is also valid
-// as a bare or qualified id.
+// handleGeminiModelRetrieve serves GET /v1beta/models/{model}; the listed resource name,
+// bare id and qualified id are all accepted.
 func (s *Server) handleGeminiModelRetrieve(w http.ResponseWriter, r *http.Request) {
 	wanted := strings.TrimPrefix(r.PathValue("model"), "models/")
 	models, err := s.buildClientModels()
@@ -232,11 +212,9 @@ func (s *Server) handleGeminiModelRetrieve(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusOK, toGeminiModel(entry))
 }
 
-// writeGeminiError emits Google's own error envelope. The Gemini SDKs read
-// error.code / error.message / error.status; handing them OpenAI's
-// {"error": "internal error"} string means a failure arrives unreadable — and on
-// this surface it is reachable (buildClientModels fails when the connection
-// query fails), so it is not a theoretical shape problem.
+// writeGeminiError emits Google's error envelope (code/message/status): Gemini SDKs
+// cannot read OpenAI's string-error shape, and this path is reachable when
+// buildClientModels fails.
 func writeGeminiError(w http.ResponseWriter, httpStatus int, message, status string) {
 	writeJSON(w, httpStatus, map[string]any{
 		"error": map[string]any{
@@ -251,12 +229,9 @@ func writeGeminiModelNotFound(w http.ResponseWriter, name string) {
 	writeGeminiError(w, http.StatusNotFound, fmt.Sprintf("Model %q not found.", name), "NOT_FOUND")
 }
 
-// keyAllowsModel is the one allowlist gate for every surface that takes a client's
-// model string: chat, messages, count-tokens, embeddings, media, list and retrieve.
-// It tests the spelling the client sent *and* the canonical spelling the router
-// dispatches on, because the reasoning-effort suffix and context marker do not pick
-// a different model — a key scoped to "openai/gpt-4o" must not be refused
-// "openai/gpt-4o(high)" that it can see in /v1/models and successfully call.
+// keyAllowsModel is the single allowlist gate for every client surface; it tests both the
+// sent spelling and the router-canonical one so effort/context suffixes never deny a
+// model the key can see and call.
 func keyAllowsModel(key *model.APIKey, modelStr string) bool {
 	if key == nil || len(key.AllowedModels) == 0 {
 		return true
@@ -270,18 +245,16 @@ func keyAllowsModel(key *model.APIKey, modelStr string) bool {
 	return false
 }
 
-// modelAllowedForRequest reports whether the API key serving this request may see
-// the model. Keys without an allowlist see everything.
+// modelAllowedForRequest reports whether this request's API key may see the model; keys
+// without an allowlist see everything.
 func modelAllowedForRequest(r *http.Request, id string) bool {
 	return keyAllowsModel(auth.APIKeyFromContext(r.Context()), id)
 }
 
-// buildClientModels assembles every model the gateway publishes to clients:
-// combo names, then per-provider catalog + custom models in registry priority
-// order, with metadata overrides applied and disabled models removed. Kind and
-// API-key scoping filters are the callers' business — the retrieve endpoint must
-// see image models too. A nil slice is never returned, so the list endpoint
-// encodes "data": [] rather than null.
+// buildClientModels publishes combos then per-provider catalog + custom models in
+// registry priority order, with metadata overrides and disabled filtering; kind/key
+// scoping is the callers' job (retrieve must see image models) and the slice is never nil
+// so JSON encodes [] not null.
 func (s *Server) buildClientModels() ([]clientModelEntry, error) {
 	conns, err := s.DB.ListConnections()
 	if err != nil {
@@ -409,10 +382,8 @@ func (s *Server) buildClientModels() ([]clientModelEntry, error) {
 		}
 	}
 
-	// Deterministic sorting of providers by registry priority, then by provider ID.
-	// One comparator for both surfaces: routing resolves a bare name in this order
-	// (provider.RegistryOrder), so the list must be built in it too or the two
-	// disagree about which provider owns a shared id.
+	// Registry-priority order (provider.RegistryOrder) is the router's bare-name
+	// resolution order, so list and routing agree on which provider owns a shared id.
 	sortedProviders := slices.SortedFunc(maps.Keys(activeConnsByProvider), provider.RegistryOrder)
 
 	// Add models for all providers in stable priority order
@@ -424,10 +395,8 @@ func (s *Server) buildClientModels() ([]clientModelEntry, error) {
 	return models, nil
 }
 
-// filterModelsByKind applies the ?type=image contract: "image" keeps only
-// dedicated image generators, anything else (the default chat surface) hides
-// them. Non-image results are returned as a non-nil slice so the list endpoint
-// encodes "data": [] rather than null.
+// filterModelsByKind: ?type=image keeps only image generators, any other value hides
+// them; the result is non-nil so JSON encodes [] not null.
 func filterModelsByKind(models []clientModelEntry, targetKind string) []clientModelEntry {
 	filtered := make([]clientModelEntry, 0, len(models))
 	for _, m := range models {
@@ -442,8 +411,7 @@ func filterModelsByKind(models []clientModelEntry, targetKind string) []clientMo
 	return filtered
 }
 
-// loadModelCacheIndex loads all cached provider model metadata into a lookup
-// map keyed by "providerID/modelID".
+// loadModelCacheIndex indexes cached provider model metadata by "providerID/modelID".
 func (s *Server) loadModelCacheIndex() map[string]*model.ModelMetadata {
 	index := make(map[string]*model.ModelMetadata)
 	caches, err := s.DB.KVList(model.KVScopeProviderModelCache)
@@ -469,8 +437,8 @@ func populateStaticModels(pInfo provider.ProviderInfo) []model.ModelMetadata {
 	}
 	out := make([]model.ModelMetadata, 0, len(pInfo.Models))
 	for _, m := range pInfo.Models {
-		// Raw registry seed only; context/output/capabilities are filled by the
-		// single cache-layer enrichment pass before the models are stored.
+		// Raw registry seed only; the single cache-layer enrichment pass fills
+		// context/output/capabilities before storage.
 		out = append(out, model.ModelMetadata{ID: m.ID, DisplayName: m.Name})
 	}
 	return out
@@ -546,10 +514,9 @@ func (s *Server) handleRefreshModels(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// fetchQoderCatalog resolves the connection credential (PAT → job token) and
-// fetches Qoder's live model catalog via COSY signing. force bypasses the 1h
-// in-memory catalog cache: an operator pressing refresh must get today's
-// multipliers, while the background poll may reuse them.
+// fetchQoderCatalog resolves the credential (PAT → job token) and fetches Qoder's
+// COSY-signed catalog; force bypasses the 1h in-memory cache so an operator refresh gets
+// today's multipliers.
 func (s *Server) fetchQoderCatalog(conn *model.ProviderConnection, client *http.Client, force bool) []model.ModelMetadata {
 	psd := conn.Data.ProviderSpecificData
 	userID := ""
@@ -597,15 +564,9 @@ func (s *Server) fetchQoderCatalog(conn *model.ProviderConnection, client *http.
 	return models
 }
 
-// StartModelsDevPrefetch loads the models.dev catalog once at boot while memory
-// is still empty. A fresh install has no copy in SQLite, and without a catalog the
-// client surfaces publish models with no context window, output cap or release
-// date until some provider's catalog sync happens to succeed. Deliberately async:
-// startup must never wait on an outbound request.
-//
-// The condition is expiry, not emptiness: startup has already hydrated the stored
-// copy, so "memory has entries" says nothing about their age. Skipping on emptiness
-// alone left restarted installs serving a catalog they never refreshed again.
+// StartModelsDevPrefetch loads the models.dev catalog asynchronously at boot (startup
+// must never wait on the network), refreshing on expiry — not emptiness — so restarted
+// installs with a stale stored copy still re-fetch.
 func (s *Server) StartModelsDevPrefetch() {
 	if s.DB == nil {
 		return
@@ -619,11 +580,8 @@ func (s *Server) StartModelsDevPrefetch() {
 			}
 		})
 	}
-	// Rate cards come from the same api.json as the metadata catalog, but they
-	// are a separate download: the two indexes are keyed differently (provider
-	// scoped vs flat) and a pricing refresh must not be skipped because metadata
-	// happened to be warm. Without this, every request priced at $0 until some
-	// other code path fetched models.dev.
+	// Pricing is a separate download with a differently keyed index; skipping it when
+	// metadata is warm left every request priced at $0.
 	if model.PricingCatalogExpired() {
 		s.goBackground(func() {
 			if cat := s.loadPricingCatalog(s.getHTTPClient(60 * time.Second)); len(cat) == 0 {
@@ -633,11 +591,9 @@ func (s *Server) StartModelsDevPrefetch() {
 	}
 }
 
-// hydrateModelsDevCatalog restores the persisted catalog into the process cache,
-// carrying its fetch stamp. Startup and the on-demand loader both prime from here
-// so the stamp can never be rewritten to "now" on one path and not the other:
-// doing that reset the 24h TTL on every boot, and a gateway that restarts daily
-// then never fetched models.dev again.
+// hydrateModelsDevCatalog restores the persisted catalog with its original fetch stamp —
+// rewriting it to "now" would reset the 24h TTL on every boot and a daily-restarted
+// gateway would never refresh.
 func hydrateModelsDevCatalog(database *db.DB) {
 	if database == nil || len(model.GetModelsDevCatalog()) > 0 {
 		return
@@ -651,8 +607,8 @@ func hydrateModelsDevCatalog(database *db.DB) {
 	}
 }
 
-// hydratePricingCatalog restores persisted rate cards into the process cache,
-// carrying their fetch stamp so the 24h TTL is not reset on every boot.
+// hydratePricingCatalog restores persisted rate cards with their fetch stamp so the 24h
+// TTL is not reset on every boot.
 func hydratePricingCatalog(database *db.DB) {
 	if database == nil || len(model.GetPricingCatalog()) > 0 {
 		return
@@ -666,10 +622,9 @@ func hydratePricingCatalog(database *db.DB) {
 	}
 }
 
-// loadPricingCatalog primes rate cards from SQLite, refreshes them from
-// models.dev when stale, and falls back to whatever memory holds. A failure here
-// leaves cost at zero rather than failing requests: pricing is an estimate, not
-// a gate.
+// loadPricingCatalog primes from SQLite, refreshes stale rates from models.dev and falls
+// back to memory; failure leaves cost at zero rather than failing requests (pricing is an
+// estimate, not a gate).
 func (s *Server) loadPricingCatalog(client *http.Client) map[string]model.ModelPrice {
 	hydratePricingCatalog(s.DB)
 
@@ -691,12 +646,11 @@ func (s *Server) loadModelsDevCatalog(client *http.Client) map[string]model.Mode
 	// 1. Prime in-memory cache from DB if memory is currently empty.
 	hydrateModelsDevCatalog(s.DB)
 
-	// 2. Fetch fresh from network (LoadModelsDevCatalog respects 24h TTL internally
-	// and downloads at most once even when several callers arrive together).
+	// 2. Fetch fresh; LoadModelsDevCatalog respects the 24h TTL and downloads at most
+	//    once across concurrent callers.
 	catalog, fetchedAt, err := model.LoadModelsDevCatalog(client)
 	if err == nil && len(catalog) > 0 {
-		// Persist to DB for offline/cold-start resilience, pairing this exact
-		// catalog with the stamp it was cached under.
+		// Persist with its exact fetch stamp for offline/cold-start resilience.
 		if data, err := model.EncodeModelsDevCache(catalog, fetchedAt); err == nil {
 			s.DB.KVSet("modelsDevCatalog", "cache", string(data))
 		}
@@ -732,11 +686,9 @@ func (s *Server) StartBackgroundModelSync(ctx context.Context, interval time.Dur
 	}()
 }
 
-// syncAllActiveConnections refreshes the catalog of every provider that has an
-// active connection. One provider is one catalog: the fetch walks its
-// connections and stops at the first that answers, so an expired or
-// credential-less account no longer freezes the cached multipliers for the
-// whole provider.
+// syncAllActiveConnections refreshes each active provider's one catalog, walking its
+// connections until one answers so an expired account cannot freeze the provider's cached
+// multipliers.
 func (s *Server) syncAllActiveConnections() {
 	conns, err := s.DB.ListConnections()
 	if err != nil {
@@ -776,9 +728,8 @@ func (s *Server) syncAllActiveConnections() {
 			if err := s.cacheProviderModels(providerID, models, client, fromUpstream); err != nil {
 				slog.Warn("Failed to cache auto-synced models", slog.String("provider", providerID), "error", err)
 			}
-			// Only a real upstream answer ends the attempt: a registry-seed fallback
-			// written under the old stamp still counts as stale, so keep trying the
-			// provider's other connections for an actual catalog.
+			// Only a real upstream answer stops the walk; a registry-seed fallback keeps
+			// the old stamp and stays stale, so try the next connection.
 			if fromUpstream {
 				break
 			}
@@ -786,12 +737,9 @@ func (s *Server) syncAllActiveConnections() {
 	}
 }
 
-// fetchProviderModels is the single upstream model-catalog read for a
-// connection's provider. qoder and antigravity have no standard /models
-// endpoint — qoder's catalog is COSY-signed per user, antigravity's is
-// project-scoped — so they branch ahead of the registry-driven generic fetch.
-// A provider whose live fetch fails keeps its static registry seed, when it has
-// one; otherwise the error surfaces so callers can say why.
+// fetchProviderModels is the single catalog read per provider: qoder (COSY-signed per
+// user) and antigravity (project-scoped) have no standard /models and branch first; other
+// failures fall back to the static registry seed or surface the error.
 func (s *Server) fetchProviderModels(ctx context.Context, conn *model.ProviderConnection, client *http.Client, force bool) ([]model.ModelMetadata, bool, error) {
 	pInfo, ok := provider.GetProvider(conn.Provider)
 	if !ok {
@@ -818,7 +766,7 @@ func (s *Server) fetchProviderModels(ctx context.Context, conn *model.ProviderCo
 		return nil, false, fmt.Errorf("antigravity model catalog fetch failed")
 
 	default:
-		// Phase 36 T6: registry ModelsURL + format-derived auth scheme.
+		// Registry ModelsURL + format-derived auth scheme.
 		cfg := provider.ModelsFetchFor(pInfo)
 		baseURL := pInfo.BaseURL
 		if conn.Data.BaseURL != "" {
@@ -831,10 +779,9 @@ func (s *Server) fetchProviderModels(ctx context.Context, conn *model.ProviderCo
 		}
 		if static := populateStaticModels(pInfo); len(static) > 0 {
 			slog.Info("Live model fetch failed or empty, falling back to static registry models", slog.String("provider", conn.Provider), "error", err)
-			// Reported as NOT from upstream: seeding a cache row and calling that a
-			// successful sync made the 24h TTL renew itself every 6h, so a provider
-			// with no working /models endpoint (perplexity, vertex) served registry
-			// seeds forever and never looked stale enough to retry.
+			// Reported as NOT from upstream: stamping seeds as fresh renewed the 24h TTL
+			// every sync, so providers without /models (perplexity, vertex) never
+			// retried.
 			return static, false, nil
 		}
 		if err != nil {
@@ -844,15 +791,10 @@ func (s *Server) fetchProviderModels(ctx context.Context, conn *model.ProviderCo
 	}
 }
 
-// cacheProviderModels applies the single models.dev enrichment pass and stores
-// the catalog under the provider's cache key. The cache is provider-scoped, not
-// per-connection: entitlement and credit multipliers follow the provider's
-// published catalog, so any healthy account is authoritative for all of them.
-//
-// fromUpstream says whether the rows came from the provider's own endpoint. A
-// registry-seed fallback keeps the previous fetch stamp, so staleness stays
-// visible and the next sync attempt is not postponed by a write that fetched
-// nothing.
+// cacheProviderModels applies the single models.dev enrichment and stores the
+// provider-scoped catalog (multipliers follow the provider's published catalog, so any
+// healthy account is authoritative); registry-seed writes (!fromUpstream) keep the
+// previous fetch stamp so staleness stays visible.
 func (s *Server) cacheProviderModels(providerID string, models []model.ModelMetadata, client *http.Client, fromUpstream bool) error {
 	s.loadModelsDevCatalog(client)
 	model.EnrichModelsFromCatalog(models)
@@ -878,9 +820,8 @@ func (s *Server) cacheProviderModels(providerID string, models []model.ModelMeta
 	return nil
 }
 
-// previousModelCacheStamp returns the stored fetch time so a seed write cannot
-// extend the TTL; an absent or unreadable row falls back to the epoch, which
-// reads as expired and forces the next sync to try the network again.
+// previousModelCacheStamp returns the stored fetch time (epoch when absent/unreadable,
+// which reads as expired) so a seed write cannot extend the TTL.
 func (s *Server) previousModelCacheStamp(providerID string) time.Time {
 	if s.DB == nil {
 		return time.Unix(0, 0).UTC()
@@ -896,9 +837,8 @@ func (s *Server) previousModelCacheStamp(providerID string) time.Time {
 	return cached.FetchedAt
 }
 
-// disabledModelSet snapshots the disabledModels scope once per request. List
-// endpoints gate hundreds of rows, so calling provider.IsModelDisabled per row
-// would turn one KV read into one per model.
+// disabledModelSet snapshots the disabledModels scope once per request instead of one KV
+// read per model row.
 type disabledModelSet map[string]string
 
 func (s *Server) loadDisabledModels() disabledModelSet {
@@ -909,9 +849,8 @@ func (s *Server) loadDisabledModels() disabledModelSet {
 	return m
 }
 
-// has reports a model disabled by either spelling: the qualified
-// "provider/model" id and the bare id, which is how the operator toggle writes
-// it and how a client may type it.
+// has checks both spellings: the qualified "provider/model" id and the bare id the
+// operator toggle writes and clients may type.
 func (d disabledModelSet) has(fullID, bareID string) bool {
 	if d == nil {
 		return false
@@ -919,10 +858,9 @@ func (d disabledModelSet) has(fullID, bareID string) bool {
 	return d[fullID] != "" || d[bareID] != ""
 }
 
-// cachedProviderModels reads a stored catalog back. Stale entries are returned
-// as-is — billing lookups and the model panel must not blank out because an
-// upstream is slow — and the bool reports staleness so a caller that holds a
-// connection can kick off a refresh instead of serving it indefinitely.
+// cachedProviderModels returns stored rows even when stale (billing and the model panel
+// must not blank out on a slow upstream); the bool reports staleness so callers can kick
+// off a refresh.
 func (s *Server) cachedProviderModels(providerID string) ([]model.ModelMetadata, bool) {
 	if s.DB == nil {
 		return nil, false
@@ -938,9 +876,8 @@ func (s *Server) cachedProviderModels(providerID string) ([]model.ModelMetadata,
 	return cached.Models, cached.IsExpired()
 }
 
-// cachedModelEntry finds one model in a provider's cached catalog, matching any
-// of the supplied ids (upstream ids and the client-facing short name differ for
-// several providers). Returns nil when the catalog has no such entry.
+// cachedModelEntry finds one cached model matching any supplied id (upstream ids and
+// client short names differ per provider); nil when absent.
 func (s *Server) cachedModelEntry(providerID string, ids ...string) *model.ModelMetadata {
 	cached, _ := s.cachedProviderModels(providerID)
 	for i := range cached {
@@ -953,10 +890,8 @@ func (s *Server) cachedModelEntry(providerID string, ids ...string) *model.Model
 	return nil
 }
 
-// claimModelSync takes the right to kick a background catalog refresh for one
-// connection, and releases it when the work returns. Without it a dashboard
-// polling a stale panel hit the refresh branch on every request — 30-second
-// upstream calls stacking up per connection while the upstream is down.
+// claimModelSync dedupes background catalog refreshes per connection so a polling
+// dashboard cannot stack 30-second upstream calls while the upstream is down.
 func (s *Server) claimModelSync(connID string, work func()) {
 	if _, loaded := s.modelSyncInFlight.LoadOrStore(connID, struct{}{}); loaded {
 		return

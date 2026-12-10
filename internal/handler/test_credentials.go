@@ -10,11 +10,8 @@ import (
 	"github.com/arisvia/cyrene-gateway/internal/provider"
 )
 
-// handleTestCredentials tests a raw credential (provider + apiKey/baseUrl)
-// before it is saved as a connection. This powers the "Test Connection"
-// button in the panel's connection wizard.
-// POST /api/providers/test-credentials
-// Body: { "provider": "openrouter", "apiKey": "sk-...", "baseUrl": "https://..." }
+// handleTestCredentials tests an unsaved raw credential for the wizard's Test Connection
+// button: POST /api/providers/test-credentials, body { provider, apiKey, baseUrl }.
 func (s *Server) handleTestCredentials(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Provider string `json:"provider"`

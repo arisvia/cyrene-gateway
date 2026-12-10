@@ -8,9 +8,9 @@ import (
 	"github.com/arisvia/cyrene-gateway/internal/model"
 )
 
-// ModelsFetchFor resolves the live model-catalog fetch config for a provider
-// (Phase 36 T6). Explicit registry fields win; otherwise the scheme follows the
-// wire format (anthropic → x-api-key raw, gemini → ?key= query, else bearer).
+// ModelsFetchFor resolves the live model-catalog fetch config for a provider. Explicit
+// registry fields win; otherwise the scheme follows the wire format (anthropic →
+// x-api-key raw, gemini → ?key= query, else bearer).
 func ModelsFetchFor(p ProviderInfo) model.ModelsFetchConfig {
 	cfg := model.ModelsFetchConfig{
 		URL:     p.ModelsURL,
@@ -44,8 +44,8 @@ func ModelsFetchFor(p ProviderInfo) model.ModelsFetchConfig {
 }
 
 // QoderCatalogModels converts Qoder's live COSY-signed model catalog into
-// []model.ModelMetadata (9router services/qoderModels.js parity). The catalog
-// is fetched on demand with the given COSY creds (callers resolve PATs first).
+// []model.ModelMetadata. The catalog is fetched on demand with the given COSY creds
+// (callers resolve PATs first).
 func QoderCatalogModels(creds QoderCosyCreds, client *http.Client, force bool) []model.ModelMetadata {
 	entry := qoderResolveCatalog(creds, client, force)
 	if entry == nil {

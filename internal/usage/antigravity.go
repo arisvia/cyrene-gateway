@@ -1,7 +1,6 @@
 // antigravity.go reads Google Code Assist quota. retrieveUserQuotaSummary is the
-// primary source: it reports the grouped pools with upstream-owned bucket ids and
-// window tokens. fetchAvailableModels is the fallback and only exposes one quota
-// window per model. Ported from 9router and picoclaw.
+// primary source (grouped pools with upstream bucket ids and window tokens);
+// fetchAvailableModels is the fallback with one quota window per model.
 
 package usage
 
@@ -22,11 +21,10 @@ type AntigravityModelsResponse struct {
 	Models map[string]AntigravityModelEntry `json:"models"`
 }
 
-// AntigravityModelEntry is one advertised model. Servability is upstream's own
-// statement, not a reading of the id: isInternal and the INTERNAL api surface mark
-// test endpoints, requiresLeadInGeneration marks the editor's inline-completion
-// anchors (they carry quotaInfo but no chat surface), and disabled placeholders
-// advertise no quotaInfo at all.
+// AntigravityModelEntry is one advertised model. Servability comes from upstream flags,
+// not the id: isInternal/INTERNAL mark test endpoints, requiresLeadInGeneration marks
+// inline-completion anchors (quotaInfo but no chat surface), disabled placeholders carry
+// no quotaInfo.
 type AntigravityModelEntry struct {
 	DisplayName    string `json:"displayName"`
 	APIProvider    string `json:"apiProvider"`
@@ -40,10 +38,9 @@ type AntigravityModelEntry struct {
 	} `json:"quotaInfo"`
 }
 
-// AntigravityQuotaSummaryResponse mirrors /v1internal:retrieveUserQuotaSummary:
-// upstream-owned groups, each carrying the quota windows it exposes. The bucket id
-// and window token are the only stable pool identifiers Google returns, so they
-// drive both the map key and the label of every panel row.
+// AntigravityQuotaSummaryResponse mirrors /v1internal:retrieveUserQuotaSummary.
+// Bucket id and window token are the only stable pool identifiers Google returns,
+// so they drive both the map key and the label of every panel row.
 type AntigravityQuotaSummaryResponse struct {
 	Groups []AntigravityQuotaGroup `json:"groups"`
 }
@@ -92,9 +89,8 @@ func fetchAntigravity(ctx context.Context, client *http.Client, c QuotaCredentia
 		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("User-Agent", provider.AntigravityUserAgent)
-		// Both quota endpoints sit behind a CDN that caches a POST response for ~20s
-		// unless the caller says otherwise: a refresh could otherwise keep showing the
-		// pre-reset numbers. Same header the upstream CLI sends.
+		// The quota CDN caches POST responses for ~20s unless this header (which the
+		// upstream CLI also sends) opts out; otherwise a refresh shows pre-reset numbers.
 		req.Header.Set("X-Goog-Cloud-Code-Hybrid-Quota-No-Cache", "true")
 
 		resp, err := client.Do(req)
@@ -118,7 +114,7 @@ func fetchAntigravity(ctx context.Context, client *http.Client, c QuotaCredentia
 	}
 
 	// 2. Second attempt: fetchAvailableModels, one row per advertised model window.
-	// This endpoint carries no pool identity, so no aggregate is synthesized.
+	//    This endpoint carries no pool identity, so no aggregate is synthesized.
 	for _, ep := range endpoints {
 		url := ep + "/v1internal:fetchAvailableModels"
 		req, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(bodyBytes))
@@ -157,13 +153,9 @@ func fetchAntigravity(ctx context.Context, client *http.Client, c QuotaCredentia
 	}
 }
 
-// clusterAntigravityQuotas turns the fallback endpoint's per-model windows into
-// panel rows. fetchAvailableModels never names the pool a window belongs to, so
-// each advertised model gets its own row keyed by that upstream model id.
-// Collapsing models into invented aggregates ("gemini", "claude", "gemini4")
-// displayed labels upstream never uses and hid which model actually drained.
-// Upstream reports a fraction and a reset time and no request count, so no
-// absolute figure is published either.
+// clusterAntigravityQuotas turns the fallback endpoint's per-model windows into panel
+// rows keyed by upstream model id: fetchAvailableModels names no pool, so no aggregate
+// is synthesized. Upstream reports only a fraction and reset time, no request count.
 func clusterAntigravityQuotas(parsed AntigravityModelsResponse) map[string]Quota {
 	if len(parsed.Models) == 0 {
 		return nil
@@ -171,8 +163,8 @@ func clusterAntigravityQuotas(parsed AntigravityModelsResponse) map[string]Quota
 
 	quotas := make(map[string]Quota, len(parsed.Models))
 	for id, m := range parsed.Models {
-		// Upstream flags its test endpoints and inline-completion anchors; entries it
-		// marks disabled advertise no quotaInfo and drop out on the nil guard.
+		// Skip upstream-flagged test endpoints and inline-completion anchors;
+		// disabled entries carry no quotaInfo and drop out on the nil guard.
 		if m.QuotaInfo == nil ||
 			provider.AntigravityInternalEngine(m.IsInternal, m.APIProvider, m.RequiresLeadIn) {
 			continue
@@ -202,12 +194,9 @@ func clusterAntigravityQuotas(parsed AntigravityModelsResponse) map[string]Quota
 	return quotas
 }
 
-// clusterAntigravitySummary keys each row by the upstream bucket id (live:
-// gemini-5h, gemini-weekly, 3p-5h, 3p-weekly, gemini-argon-wtu-weekly) and labels
-// it with the upstream group name plus window token. Keyword matching on the group
-// name used to rewrite those into "gemini_session"/"claude_weekly" with constant
-// labels, which hid upstream copy changes behind strings we had to keep current by
-// hand — and the "gemini"/"gemini4" collision forced an Argon special case.
+// clusterAntigravitySummary keys each row by the upstream bucket id and labels it
+// with the upstream group name plus window token — never keyword-rewritten names,
+// so upstream copy changes stay visible.
 func clusterAntigravitySummary(summary AntigravityQuotaSummaryResponse) map[string]Quota {
 	quotas := make(map[string]Quota, len(summary.Groups)*2)
 	for _, g := range summary.Groups {
@@ -235,9 +224,8 @@ func clusterAntigravitySummary(summary AntigravityQuotaSummaryResponse) map[stri
 }
 
 // antigravityBucketLabel picks the most human upstream string available: group and
-// window together, then the bucket's own name, then the bucket id plus window. A
-// pool this build never saw still reads as upstream text instead of vanishing
-// behind a name we failed to predict.
+// window, then the bucket's own name, then bucket id plus window, so unknown pools still
+// read as upstream text.
 func antigravityBucketLabel(g AntigravityQuotaGroup, b AntigravityQuotaBucket) string {
 	group := strings.TrimSpace(g.DisplayName)
 	window := strings.TrimSpace(b.Window)
@@ -270,10 +258,8 @@ func uniqueQuotaKey(quotas map[string]Quota, key string) string {
 	}
 }
 
-// antigravityReset normalizes an upstream reset stamp. Google returns either an
-// RFC3339 instant or a localized "resets soon" phrase; an instant already in the
-// past is reported as imminent rather than as a future deadline, so selection
-// ignores it instead of pinning traffic to a stale snapshot.
+// antigravityReset normalizes an upstream reset stamp: an RFC3339 instant or a localized
+// "resets soon" phrase. A past instant is reported as imminent, not as a future deadline.
 func antigravityReset(raw string) (resetAt string, resetSoon bool) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {

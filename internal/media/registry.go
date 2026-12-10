@@ -8,12 +8,10 @@ import (
 	"github.com/arisvia/cyrene-gateway/internal/provider"
 )
 
-// chatOriginURL builds a media endpoint on the origin the provider registry already
-// declares for that provider's chat traffic, so only the path — a different API
-// surface on the same host — is written here. A domain or region move then lands once
-// in registry_data.go instead of in every media registry. Media-only providers
-// (Stability, fal, ElevenLabs, Deepgram, AssemblyAI, Cartesia) have no chat entry and
-// keep their own absolute URL.
+// chatOriginURL builds a media endpoint on the origin the provider registry declares
+// for that provider's chat traffic; only the path is written here, so a domain or
+// region move lands once in registry_data.go. Media-only providers have no chat
+// entry and keep their own absolute URL.
 func chatOriginURL(providerID, path string) string {
 	info, ok := provider.GetProvider(providerID)
 	if !ok || info.BaseURL == "" {
@@ -56,10 +54,9 @@ type ModelEntry struct {
 	Kind Kind   `json:"kind"`
 }
 
-// MediaProviderInfo is the full media provider definition returned by the API.
-// Display fields mirror provider.ProviderInfo so a media-only provider renders
-// the same card as a chat provider (brand colour, console link) instead of
-// falling back to initials.
+// MediaProviderInfo is the full media provider definition returned by the API. Display
+// fields mirror provider.ProviderInfo so media-only providers render the same card as
+// chat providers.
 type MediaProviderInfo struct {
 	Provider  string                  `json:"provider"`
 	Name      string                  `json:"name"`
@@ -125,11 +122,9 @@ func SupportsKind(provider string, kind Kind) bool {
 	return slices.Contains(p.Kinds, kind)
 }
 
-// ProvidersForModel lists the providers whose advertised inventory carries this
-// model id for the given kind, sorted so the result is deterministic. Media request
-// bodies often name only the model ("dall-e-3", "whisper-1"); this is who sells it,
-// read from the same inventory the media page publishes, instead of defaulting
-// unrecognised names to some provider.
+// ProvidersForModel lists, deterministically sorted, the providers whose advertised
+// inventory carries this model id for the given kind — used when a media request
+// body names only the model; unrecognised names are not defaulted to a provider.
 func ProvidersForModel(modelID string, kind Kind) []string {
 	var owners []string
 	for id, p := range Registry {
@@ -144,10 +139,8 @@ func ProvidersForModel(modelID string, kind Kind) []string {
 	return owners
 }
 
-// displayMeta carries the brand metadata the per-kind registration files would
-// otherwise each have to repeat. Providers absent from this table have no
-// brand assets (they render initials), or are also chat providers whose
-// ProviderInfo already supplies the colour.
+// displayMeta carries brand metadata once instead of repeating it per kind file.
+// Absent providers render initials or already get colour from their chat ProviderInfo.
 var displayMeta = map[string]struct{ color, website, apiKeyURL string }{
 	"stability-ai": {"#8B5CF6", "https://platform.stability.ai", "https://platform.stability.ai/account/keys"},
 	"elevenlabs":   {"#141414", "https://elevenlabs.io", "https://elevenlabs.io/app/settings/api-keys"},

@@ -1,14 +1,9 @@
 package provider
 
-// Qoder COSY protocol ported from 9router (shared/qoder/).
-//
-// Qoder's inference endpoint requires:
-//   - Body encoded with a WAF-bypass scheme (base64 → rearrange → custom alphabet)
-//   - COSY headers: RSA-wrapped AES key + MD5 signature + machine fingerprint
-//   - Response SSE envelope {statusCodeValue, body} unwrapped to plain OpenAI SSE
-//
-// Auth is a device-token flow: user opens qoder.com/device/selectAccounts with
-// a PKCE challenge, then we poll openapi.qoder.sh/api/v1/deviceToken/poll.
+// Qoder COSY protocol: WAF-bypass body encoding (base64 → rearrange → custom alphabet),
+// COSY headers (RSA-wrapped AES key + MD5 signature + machine fingerprint), and
+// {statusCodeValue, body} SSE unwrapping. Auth is a device-token flow: browser PKCE at
+// qoder.com/device/selectAccounts, then poll openapi.qoder.sh/api/v1/deviceToken/poll.
 
 import (
 	"crypto/aes"
@@ -40,9 +35,8 @@ const (
 	QoderCnChatURL  = "https://gateway.qoder.com.cn/algo/api/v2/service/pro/sse/agent_chat_generation?FetchKeys=llm_model_result&AgentId=agent_common&Encode=1"
 	QoderCnLoginURL = "https://qoder.com.cn/device/selectAccounts"
 
-	// Qoder client identity. The COSY signature carries Cosy-Version, but the
-	// chat/quota/PAT paths also send a User-Agent; both must name one client
-	// version or the account looks like two installs sharing a token.
+	// Cosy-Version and the chat/quota/PAT User-Agent must name ONE client version, or the
+	// account looks like two installs sharing a token.
 	QoderIDEVersion = "1.26.0"
 	// QoderCosyVersionHeader carries QoderIDEVersion on every signed call.
 	QoderCosyVersionHeader = "Cosy-Version"
@@ -55,9 +49,8 @@ const (
 	qoderMachineType  = "5"
 )
 
-// QoderOpenAPIHost / QoderCnOpenAPIHost are the account-API origins per region
-// (device token, userinfo, quota usage, campaigns). They are not the inference gateway
-// host the registry declares, so this is where the pair is written down — once.
+// Account-API origins per region (device token, userinfo, quota, campaigns) — not the
+// inference gateway host; the pair is written down here once.
 const (
 	QoderOpenAPIHost   = "https://openapi.qoder.sh"
 	QoderCnOpenAPIHost = "https://openapi.qoder.com.cn"
@@ -95,8 +88,8 @@ func init() {
 	qoderS2C['='] = int16('$')
 }
 
-// QoderEncodeBody encodes plaintext using Qoder's WAF-bypass scheme:
-// base64 → rearrange [tail][mid][head] → custom alphabet substitution.
+// QoderEncodeBody applies the WAF-bypass scheme: base64 → rearrange [tail][mid][head] →
+// custom alphabet substitution.
 func QoderEncodeBody(plaintext []byte) string {
 	std := base64.StdEncoding.EncodeToString(plaintext)
 	n := len(std)
@@ -278,7 +271,7 @@ type QoderDeviceFlow struct {
 	MachineID       string `json:"machineId"`
 }
 
-// InitiateQoderDeviceFlow generates PKCE + nonce + machineId and returns
+// InitiateQoderDeviceFlow generates PKCE + nonce + machineId for the Intl provider.
 func InitiateQoderDeviceFlow() *QoderDeviceFlow {
 	return InitiateQoderDeviceFlowFor("qoder")
 }
@@ -363,8 +356,7 @@ func QoderParseExpiry(expiresAt any, expiresInSeconds any) int64 {
 	return now + 30*24*60*60*1000
 }
 
-// PollQoderDeviceToken performs a single poll attempt against Qoder's device
-// token endpoint. Returns a QoderPollResult with status "pending" or "ok".
+// PollQoderDeviceToken performs one device-token poll; status is "pending" or "ok".
 func PollQoderDeviceToken(nonce, codeVerifier string, client *http.Client) (*QoderPollResult, error) {
 	return PollQoderDeviceTokenFor("qoder", nonce, codeVerifier, client)
 }

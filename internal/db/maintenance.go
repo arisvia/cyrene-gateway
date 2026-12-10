@@ -58,13 +58,8 @@ func (d *DB) Vacuum() error {
 	return nil
 }
 
-// ResetUsage deletes every usage record and the aggregates derived from them.
-//
-// Destructive and irreversible: this drops the history the stats panels read,
-// which is the point -- there is no way to distinguish "reset the counters"
-// from "forget everything" once the rows are gone. Callers must confirm first.
-// usageDaily and the lifetime counter are included because leaving them would
-// keep reporting totals for records that no longer exist.
+// ResetUsage deletes every usage record and the aggregates derived from them (usageDaily,
+// lifetime counter). Destructive and irreversible; callers must confirm first.
 func (d *DB) ResetUsage() (history, details int64, err error) {
 	tx, err := d.conn.Begin()
 	if err != nil {

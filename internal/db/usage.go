@@ -206,8 +206,7 @@ func addUsageToCounter(c DayCounter, e UsageEntry) DayCounter {
 }
 
 // cachedTokensFromMeta reads the prompt-cache hit count the handler recorded at
-// request time. Rows written before cache tracking, or by providers that report
-// no cache, simply contribute zero.
+// request time; rows without cache tracking contribute zero.
 func cachedTokensFromMeta(meta string) int {
 	if meta == "" {
 		return 0
@@ -221,13 +220,9 @@ func cachedTokensFromMeta(meta string) int {
 	return m.CachedTokens
 }
 
-// priceBasisFromMeta reads the pricing basis the handler recorded and splits a
-// row's cost accordingly: how much of it is a subscription-channel equivalent,
-// and whether the row was priced at all.
-//
-// Rows written before pricing existed carry no basis and are reported as
-// unpriced, which is what they are — their cost column is a zero value, not a
-// measurement.
+// priceBasisFromMeta splits a row's cost by the pricing basis the handler recorded:
+// subscription-channel equivalent amount, and whether the row was priced at all.
+// Rows without a basis are unpriced, not zero-cost measurements.
 func priceBasisFromMeta(meta string, cost float64) (subscriptionCost float64, unpriced bool) {
 	if meta == "" {
 		return 0, true
@@ -488,7 +483,6 @@ func (d *DB) GetConnectionUsageTokens(connectionID string, period string) (promp
 
 // GetUsageSummary aggregates retained history without a pagination limit. Day counts
 // cover the entire first UTC day so callers can detect missing/pruned history.
-// They do not imply that the missing events fall inside a partial-day window.
 type UsageSummary struct {
 	DayData
 	ByKey         map[string]DayCounter
@@ -498,8 +492,7 @@ type UsageSummary struct {
 	// ClientVersions counts requests per observed version, nested under the
 	// client name so the breakdown can stay one row per tool.
 	ClientVersions map[string]map[string]int
-	// KeyNames maps the dispatching key id to the name recorded at request
-	// time. Rows list keys by name instead of by secret fragment.
+	// KeyNames maps the dispatching key id to the name recorded at request time.
 	KeyNames map[string]string
 }
 
@@ -558,8 +551,8 @@ func (d *DB) GetUsageSummary(start, end time.Time) (*UsageSummary, error) {
 			_ = json.Unmarshal([]byte(e.Meta), &meta)
 		}
 		addUsageToDayWithCache(&result.DayData, e, meta.CachedTokens)
-		// Group on the key id when we have one; legacy rows predate the field and
-		// keep grouping by their stored secret so history does not split.
+		// Group on the key id; legacy rows keep grouping by stored secret so history does
+		// not split.
 		key, endpoint := e.APIKey, e.Endpoint
 		if meta.KeyID != "" {
 			key = meta.KeyID
@@ -580,8 +573,8 @@ func (d *DB) GetUsageSummary(start, end time.Time) (*UsageSummary, error) {
 			client = "unknown"
 		}
 		result.ByClient[client] = addUsageToCounterWithCache(result.ByClient[client], e, meta.CachedTokens)
-		// Versions are tracked per client but never split the grouping: a dozen
-		// CLI patch releases must not become a dozen rows in the breakdown.
+		// Versions are tracked per client but never split the grouping into per-version
+		// rows.
 		if meta.ClientVersion != "" {
 			if result.ClientVersions[client] == nil {
 				result.ClientVersions[client] = make(map[string]int)
@@ -600,11 +593,10 @@ func dateKeyFromTimestamp(ts string) string {
 	return t.UTC().Format("2006-01-02")
 }
 
-// KeyTokensSince sums prompt+completion tokens attributed to a key since start.
-// Rows group on meta.key_id when present (the stable id) and fall back to the
-// stored secret for legacy rows, mirroring GetUsageSummary's key grouping. The
-// timestamp bound is widened 24h for RFC3339 offsets then filtered exactly in
-// Go, the same pattern GetUsageSummary uses.
+// KeyTokensSince sums prompt+completion tokens attributed to a key since start. Rows
+// group on meta.key_id when present, falling back to the stored secret for legacy rows,
+// mirroring GetUsageSummary's key grouping. The timestamp lower bound is widened 24h for
+// RFC3339 offsets, then filtered exactly in Go.
 func (d *DB) KeyTokensSince(keyID, keySecret string, start time.Time) (int, error) {
 	if keyID == "" && keySecret == "" {
 		return 0, nil

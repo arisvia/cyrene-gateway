@@ -10,9 +10,8 @@ import (
 	"github.com/arisvia/cyrene-gateway/internal/db"
 )
 
-// usageStatsTTL bounds how stale the dashboard KPIs may be. Several open
-// dashboards each refresh on every SSE event; without this the same multi-table
-// aggregation runs dozens of times per second for an identical answer.
+// usageStatsTTL bounds KPI staleness so dashboards refreshing on every SSE event do not
+// re-run the same multi-table aggregation dozens of times per second.
 const usageStatsTTL = 2 * time.Second
 
 type usageStatsEntry struct {
@@ -20,9 +19,8 @@ type usageStatsEntry struct {
 	expires time.Time
 }
 
-// cachedUsageStats returns the serialized stats for a period, recomputing only
-// when the entry is older than usageStatsTTL. It returns nil on a cache miss so
-// the caller builds the payload itself.
+// cachedUsageStats returns serialized stats for a period, recomputing past usageStatsTTL;
+// nil on a miss so the caller builds the payload.
 func (s *Server) cachedUsageStats(period string) []byte {
 	s.usageStatsMu.Lock()
 	defer s.usageStatsMu.Unlock()
@@ -42,9 +40,8 @@ func (s *Server) storeUsageStats(period string, payload []byte) {
 	s.usageStatsCache[period] = usageStatsEntry{payload: payload, expires: time.Now().Add(usageStatsTTL)}
 }
 
-// invalidateUsageStats drops every cached period. Used after a destructive
-// maintenance action so the panels stop serving numbers for deleted rows
-// instead of waiting out the TTL.
+// invalidateUsageStats drops all cached periods after destructive maintenance so panels
+// stop serving numbers for deleted rows.
 func (s *Server) invalidateUsageStats() {
 	s.usageStatsMu.Lock()
 	defer s.usageStatsMu.Unlock()
@@ -75,8 +72,8 @@ func (s *Server) handleUsageStats(w http.ResponseWriter, r *http.Request) {
 		"period":                period,
 	}
 
-	// One clock and cutoff govern all dimensions. Natural-day periods use UTC;
-	// only 24h is a rolling window, whose totals cannot come from daily blobs.
+	// One UTC clock/cutoff governs all dimensions; only 24h is a rolling window, whose
+	// totals cannot come from daily blobs.
 	now := time.Now().UTC()
 	today := now.Truncate(24 * time.Hour)
 	var start time.Time
@@ -175,17 +172,10 @@ func (s *Server) handleUsageStats(w http.ResponseWriter, r *http.Request) {
 		byModel = history.ByModel
 		stats["totalsSource"] = "history"
 	} else {
-		// The basis split has to come from the rows, not the daily blob. A blob
-		// written before this feature carries no subscriptionCost/unpricedRequests
-		// key at all and decodes to 0, which the panel then reported as "$0.0000
-		// spent" on the default 7d period — the exact "unmeasured looks free"
-		// failure the split exists to prevent. History is already scanned for
-		// every period, so this costs nothing extra.
-		//
-		// Max, not replace: the blob survives history pruning, so a pruned window
-		// keeps the blob's own (possibly accurate) counts, while a legacy blob's
-		// zeros lose to the rows. Both are estimates of the same quantity and
-		// neither is additive.
+		// Basis split must come from rows: legacy blobs lack the keys and decode to 0
+		// ("unmeasured looks free"). Take max with the blob, not replace: the blob
+		// outlives history pruning and both are non-additive estimates of the same
+		// quantity.
 		totalSubscriptionCost = max(totalSubscriptionCost, history.SubscriptionCost)
 		totalUnpriced = max(totalUnpriced, history.UnpricedRequests)
 		for k, v := range history.ByProvider {
@@ -201,8 +191,8 @@ func (s *Server) handleUsageStats(w http.ResponseWriter, r *http.Request) {
 			byModel[k] = m
 		}
 	}
-	// For partial-day windows this is a conservative coverage warning, not an
-	// invented missing count: pruned records cannot be assigned to keys or hours.
+	// Conservative coverage warning for partial-day windows, not an invented missing
+	// count: pruned records cannot be assigned to keys or hours.
 	sort.Strings(missingDates)
 	stats["historyIncomplete"] = len(missingDates) > 0
 	stats["historyMissingDates"] = missingDates
@@ -210,21 +200,20 @@ func (s *Server) handleUsageStats(w http.ResponseWriter, r *http.Request) {
 	stats["totalRequests"] = totalRequests
 	stats["totalPromptTokens"] = totalPrompt
 	stats["totalCompletionTokens"] = totalCompletion
-	// Cached and failed travel with the totals so the KPI row can show a hit
-	// rate without summing the dimension maps client-side.
+	// Cached/failed travel with the totals so the KPI row computes hit rate without
+	// client-side sums.
 	stats["totalCachedTokens"] = totalCached
 	stats["totalFailed"] = totalFailed
 	stats["totalCost"] = totalCost
-	// Split by basis so the panel can show what was actually spent separately
-	// from what a subscription channel would have cost at list price, and can
-	// say how many rows were never priced at all.
+	// Split by basis: actual spend vs subscription list-price equivalent, plus the count
+	// of never-priced rows.
 	stats["totalSubscriptionCost"] = totalSubscriptionCost
 	stats["totalUnpricedRequests"] = totalUnpriced
 	stats["byProvider"] = byProvider
 	stats["byModel"] = byModel
 
-	// Names ride alongside the ids so the panel can label keys without a second
-	// lookup, and without the client ever receiving the secret.
+	// Key names ride alongside ids so the panel labels keys without a second lookup or
+	// ever receiving the secret.
 	stats["keyNames"] = history.KeyNames
 	stats["byKey"] = history.ByKey
 	stats["byEndpoint"] = history.ByEndpoint

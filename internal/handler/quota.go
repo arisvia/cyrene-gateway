@@ -80,9 +80,8 @@ func (s *Server) quotaChecker() provider.QuotaChecker {
 	}
 }
 
-// handleConnectionUsage fetches real quota/usage data from a provider's own
-// API (Phase 31). Port of 9router GET /api/usage/[connectionId]. Providers
-// without an upstream quota endpoint return an informational message.
+// handleConnectionUsage fetches real quota/usage data from a provider's own API.
+// Providers without an upstream quota endpoint return an informational message.
 func (s *Server) handleConnectionUsage(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
 	w.Header().Set("Pragma", "no-cache")

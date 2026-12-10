@@ -102,9 +102,9 @@ func (s *Server) handleComboChat(w http.ResponseWriter, r *http.Request, req Cha
 			continue
 		}
 
-		// Walk the account pool for this model: an account-scoped failure
-		// (quota, throttle, transport) retries on the next account before the
-		// combo advances to the next model — parity with the chat pipeline.
+		// Walk the account pool for this model: an account-scoped failure (quota,
+		// throttle, transport) retries on the next account before the combo advances to
+		// the next model, as in the chat pipeline.
 		tried := make(map[string]bool)
 	accountLoop:
 		for {
@@ -118,7 +118,7 @@ func (s *Server) handleComboChat(w http.ResponseWriter, r *http.Request, req Cha
 			}
 			tried[conn.ID] = true
 
-			// Phase 9: Pre-check OAuth token refresh
+			// Pre-check OAuth token refresh
 			s.tryRefreshToken(conn)
 
 			// Qoder and Antigravity use specialized protocols and executors. They
@@ -231,8 +231,9 @@ func (s *Server) handleComboChat(w http.ResponseWriter, r *http.Request, req Cha
 					}
 				}
 			}
-			// Success (2xx) - check for zero usable content on non-streaming responses for non-final models (9router #4750 parity).
-			// Never buffer SSE streams with io.ReadAll, which destroys TTFT by waiting for stream EOF.
+			// Success (2xx): check for zero usable content on non-streaming responses for
+			// non-final models. Never buffer SSE streams with io.ReadAll, which destroys
+			// TTFT by waiting for stream EOF.
 			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 				isLastModel := (i == len(models)-1)
 				contentType := resp.Header.Get("Content-Type")
@@ -301,10 +302,9 @@ func (s *Server) handleComboChat(w http.ResponseWriter, r *http.Request, req Cha
 			provider.ApplyErrorState(conn, resp.StatusCode, string(errBody))
 			s.parkAntigravityQuota(conn, modelInfo.Model, modelInfo.Model, resp.StatusCode, string(errBody))
 			s.DB.UpdateConnectionHealth(conn.ID, conn.Data)
-			// Account-scoped failures (quota, throttle, 5xx) get the next account
-			// on the SAME model; request-scoped 4xx repeat everywhere, so advance
-			// to the next model (9router#5057 parity) — or surface them on the wire
-			// when this already was the final model.
+			// Account-scoped failures (quota, throttle, 5xx) get the next account on the
+			// SAME model; request-scoped 4xx repeat everywhere, so advance to the next
+			// model — or surface them on the wire when this already was the final model.
 			fbRes := provider.CheckFallbackError(resp.StatusCode, string(errBody), conn.Data.BackoffLevel)
 			if fbRes.IsModelSaturation {
 				slog.Warn("Combo model upstream saturated, skipping account loop to next model",

@@ -21,8 +21,8 @@ import (
 // version is set via ldflags at build time: -ldflags "-X .../handler.version=v0.3.0"
 var version string
 
-// Version returns the build version from ldflags, git tag (via build info), or "dev".
-// The leading "v" prefix (from git tags) is stripped so the UI can add its own.
+// Version returns ldflags / git-tag / "dev", with the leading "v" stripped so the UI can
+// add its own.
 func Version() string {
 	v := version
 	if v == "" {
@@ -43,7 +43,7 @@ func generateID() string {
 	return hex.EncodeToString(id[:])
 }
 
-// wrapErrorWithHint enriches upstream error responses with actionable hints (Phase 26 Error UX).
+// wrapErrorWithHint enriches upstream error responses with actionable hints.
 func wrapErrorWithHint(statusCode int, errBody []byte, providerID string) []byte {
 	hint := ""
 	switch statusCode {
@@ -84,8 +84,8 @@ func wrapErrorWithHint(statusCode int, errBody []byte, providerID string) []byte
 	return out
 }
 
-// sanitizeTransportError strips URL query parameters (such as AuthQuery API keys)
-// from upstream transport errors before surfacing or persisting them.
+// sanitizeTransportError strips URL query parameters (e.g. AuthQuery API keys) from
+// transport errors before surfacing or persisting.
 func sanitizeTransportError(err error) string {
 	if err == nil {
 		return ""
@@ -97,8 +97,8 @@ func sanitizeTransportError(err error) string {
 	return strings.ReplaceAll(ue.Error(), ue.URL, "[redacted-url]")
 }
 
-// cloneJSONMap returns a deep copy of a decoded JSON object so passthrough
-// attempts can mutate headers/payload fields without poisoning fallback paths.
+// cloneJSONMap deep-copies a decoded JSON object so passthrough mutations cannot poison
+// fallback paths.
 func cloneJSONMap(src map[string]any) map[string]any {
 	if src == nil {
 		return map[string]any{}
@@ -118,10 +118,9 @@ func cloneJSONMap(src map[string]any) map[string]any {
 	return dst
 }
 
-// writeModelNotFoundError emits the OpenAI-shaped 404 SDKs classify as terminal.
-// A model no catalog knows, or a provider with zero enabled connections, is a
-// persistent state — answering 503/400 there made SDKs retry a request that can
-// never succeed (new-api#8480 parity). Transient pool exhaustion stays 503.
+// writeModelNotFoundError emits the OpenAI-shaped terminal 404 for persistent states
+// (unknown model, zero enabled connections) so SDKs do not retry forever; transient pool
+// exhaustion stays 503.
 func writeModelNotFoundError(w http.ResponseWriter, message string) {
 	writeJSON(w, http.StatusNotFound, map[string]any{
 		"error": map[string]string{
@@ -132,10 +131,8 @@ func writeModelNotFoundError(w http.ResponseWriter, message string) {
 	})
 }
 
-// poolRetryAfter computes the soonest cooldown expiry across an active pool,
-// so a fully cooling pool can tell the client when retrying makes sense.
-// Zero means no account carries a future expiry (quota/model locks): the
-// caller falls back to the transient-cooldown hint instead.
+// poolRetryAfter returns the soonest cooldown expiry in the pool; zero (no future expiry,
+// only quota/model locks) means the caller uses the transient-cooldown hint.
 func poolRetryAfter(conns []model.ProviderConnection) time.Duration {
 	var soonest time.Time
 	now := time.Now()
@@ -154,11 +151,9 @@ func poolRetryAfter(conns []model.ProviderConnection) time.Duration {
 	return soonest.Sub(now)
 }
 
-// setPoolRetryAfter stamps Retry-After from the soonest cooldown expiry across
-// the pool, capped at the backoff ceiling — a TOS-parked account must not tell
-// clients to come back in 24 hours. No future expiry (quota/model locks only)
-// falls back to the transient-cooldown hint. Protocol-specific writers own the
-// body; this helper only speaks the shared header.
+// setPoolRetryAfter stamps Retry-After from the soonest pool expiry capped at the backoff
+// ceiling (a TOS park must not tell clients to return in 24h); no future expiry falls
+// back to the transient hint; only the header — protocol writers own the body.
 func setPoolRetryAfter(w http.ResponseWriter, conns []model.ProviderConnection) {
 	wait := poolRetryAfter(conns)
 	if wait <= 0 {
@@ -170,8 +165,8 @@ func setPoolRetryAfter(w http.ResponseWriter, conns []model.ProviderConnection) 
 	w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(wait.Seconds()))))
 }
 
-// writePoolUnavailable503 answers "every account is cooling down": a transient
-// state, so 503 + Retry-After pointing at the soonest recovery.
+// writePoolUnavailable503 answers a fully cooling pool as transient: 503 + Retry-After at
+// the soonest recovery.
 func writePoolUnavailable503(w http.ResponseWriter, message string, conns []model.ProviderConnection) {
 	setPoolRetryAfter(w, conns)
 	writeJSON(w, http.StatusServiceUnavailable, map[string]any{
@@ -183,18 +178,16 @@ func writePoolUnavailable503(w http.ResponseWriter, message string, conns []mode
 	})
 }
 
-// isSSEComment reports whether an SSE line is a comment/keepalive frame, i.e. it
-// starts with ':' (": ping", ": keepalive"). Proxies must forward these so an
+// isSSEComment matches ':'-prefixed keepalive frames, which proxies must forward so an
 // idle-looking stream is not mistaken for a dead origin.
 func isSSEComment(line []byte) bool {
 	trimmed := bytes.TrimSpace(line)
 	return len(trimmed) > 0 && trimmed[0] == ':'
 }
 
-// forwardSSEComment relays an SSE comment/keepalive frame to the client and
-// flushes immediately. The terminating blank line is appended here because the
-// adapter loops consume lines one at a time; without it the frame would be
-// unterminated and buffered by the edge until the next real event.
+// forwardSSEComment relays and flushes a keepalive frame, appending the terminating blank
+// line itself (adapter loops consume single lines; without it the edge buffers the
+// unterminated frame).
 func forwardSSEComment(w http.ResponseWriter, flusher http.Flusher, line []byte) error {
 	if _, err := w.Write(append(append([]byte{}, bytes.TrimSpace(line)...), '\n', '\n')); err != nil {
 		return err
@@ -205,14 +198,12 @@ func forwardSSEComment(w http.ResponseWriter, flusher http.Flusher, line []byte)
 	return nil
 }
 
-// maxSSELineBytes caps a single SSE line. Upstreams occasionally emit one huge
-// frame (a multi-megabyte tool argument or reasoning blob); a 1MB cap made the
-// scanner abort silently and the stream just stopped, so allow more headroom.
+// maxSSELineBytes caps one SSE line with headroom for multi-MB tool-argument/reasoning
+// frames; a smaller cap silently aborts the scanner and stops the stream.
 const maxSSELineBytes = 8 * 1024 * 1024
 
-// captureResponseWriter records a handler's status, headers and body in memory so
-// one protocol surface can delegate to another in-process (Gemini embedContent →
-// /v1/embeddings) without a loopback HTTP round trip.
+// captureResponseWriter records status/headers/body in memory for in-process protocol
+// delegation (Gemini embedContent → /v1/embeddings) without a loopback round trip.
 type captureResponseWriter struct {
 	header http.Header
 	body   bytes.Buffer

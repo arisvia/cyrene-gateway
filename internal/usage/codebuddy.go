@@ -1,5 +1,4 @@
 // codebuddy.go extracts real quota/usage data from Tencent CodeBuddy billing API.
-// Ported from 9router open-sse/services/usage/codebuddy-cn.js.
 
 package usage
 

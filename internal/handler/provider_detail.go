@@ -62,9 +62,9 @@ type ProviderModelItem struct {
 	IsFree      bool    `json:"isFree,omitempty"`
 	CanEdit     bool    `json:"canEdit"`
 	HasOverride bool    `json:"hasOverride,omitempty"`
-	// Usage30dRequests / Usage30dTokens aggregate the trailing 30 natural days
-	// from the daily usage blobs, so the panel can offer "most used" sorting
-	// without a second round trip (new-api model-square parity).
+	// Usage30dRequests / Usage30dTokens aggregate the trailing 30 natural days from the
+	// daily usage blobs, so the panel can sort by "most used" without a second round
+	// trip.
 	Usage30dRequests int `json:"usage30dRequests,omitempty"`
 	Usage30dTokens   int `json:"usage30dTokens,omitempty"`
 }

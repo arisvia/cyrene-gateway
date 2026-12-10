@@ -11,14 +11,11 @@ type Usage struct {
 	TotalTokens      int `json:"total_tokens"`
 	CachedTokens     int `json:"cached_tokens,omitempty"`
 	// CacheWriteTokens is the portion of PromptTokens written to cache this turn
-	// (Anthropic cache_creation_input_tokens). It is tracked separately from
-	// CachedTokens because models.dev prices cache writes at their own rate —
-	// typically 1.25x input — so folding it into the plain input bucket
-	// overstates cost.
+	// (Anthropic cache_creation_input_tokens); priced separately from cache reads
+	// because models.dev rates cache writes at their own (higher) price.
 	CacheWriteTokens int `json:"cache_write_tokens,omitempty"`
 	ReasoningTokens  int `json:"reasoning_tokens,omitempty"`
 	// Known indicates whether the upstream actually provided usage metadata.
-	// Zero value false preserves backward compatibility.
 	Known bool `json:"-"`
 }
 
@@ -99,8 +96,8 @@ func ExtractFromOpenAI(data []byte) Usage {
 }
 
 // ExtractFromClaude extracts usage from an Anthropic response body.
-// Claude reports cache_read_input_tokens separately from input_tokens,
-// so we fold them into prompt_tokens for canonical accounting (9router#2873).
+// Claude reports cache_read_input_tokens separately from input_tokens;
+// both are folded into prompt_tokens for canonical accounting.
 func ExtractFromClaude(data []byte) Usage {
 	var resp struct {
 		Usage *struct {

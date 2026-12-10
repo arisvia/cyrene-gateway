@@ -13,8 +13,8 @@ import (
 	"log/slog"
 )
 
-// mediaCreds builds upstream credentials for one connection. Media accounts
-// rotate exactly like chat accounts, so credentials resolve per attempt.
+// mediaCreds resolves credentials per attempt because media accounts rotate exactly like
+// chat accounts.
 func mediaCreds(conn *model.ProviderConnection) media.Credentials {
 	projectID := conn.Data.Str("projectId")
 	return media.Credentials{
@@ -24,11 +24,9 @@ func mediaCreds(conn *model.ProviderConnection) media.Credentials {
 	}
 }
 
-// attemptMediaRequest executes one media upstream attempt on a single
-// account and classifies the outcome exactly like the chat/messages
-// pipelines: transport errors and account-scoped statuses (429/quota/5xx)
-// are retryable on the next account; request-scoped 4xx and successes are
-// terminal. Error state is persisted so cooldowns apply to media too.
+// attemptMediaRequest runs one media attempt with chat-pipeline classification:
+// transport/account-scoped failures (429/quota/5xx) retryable, request-scoped 4xx and
+// successes terminal; error state persists so cooldowns apply to media too.
 func (s *Server) attemptMediaRequest(
 	r *http.Request,
 	conn *model.ProviderConnection,
@@ -36,9 +34,9 @@ func (s *Server) attemptMediaRequest(
 	do func(ctx context.Context, conn *model.ProviderConnection) (*http.Response, error),
 ) (resp *http.Response, retryable bool, status int, errBody []byte) {
 	start := time.Now()
-	// Media egress shares the chat proxy-pool guarantee (strict-proxy included)
-	// only when pools or strict intent exist; otherwise the standalone
-	// SSRF-safe client applies (and stays mockable in tests).
+	// Media egress uses the chat proxy pool (strict included) only when pools/strict
+	// intent exist; otherwise the standalone SSRF-safe client applies (mockable in
+	// tests).
 	ctx := r.Context()
 	if s.Proxies != nil && (s.Proxies.HasProxies() || s.Proxies.IsStrict()) {
 		ctx = media.WithHTTPClient(ctx, s.getHTTPClient(2*time.Minute))
@@ -50,8 +48,7 @@ func (s *Server) attemptMediaRequest(
 	}
 	if err != nil {
 		if r.Context().Err() != nil {
-			// Client hung up: never cool down an account for a cancellation
-			// no account caused (parity with chat/messages walks).
+			// Client hangup: never cool an account for a cancellation no account caused.
 			return nil, false, 0, nil
 		}
 		slog.Error("Media upstream request failed", "provider", providerID, "model", modelName, "error", err)
@@ -66,9 +63,8 @@ func (s *Server) attemptMediaRequest(
 		upResp.Body.Close()
 		slog.Warn("Media upstream error response", "status", upResp.StatusCode, "provider", providerID, "model", modelName)
 		provider.ApplyErrorState(conn, upResp.StatusCode, string(errBody))
-		// Antigravity quota burn parks only the engine's pool (chat-side parity):
-		// image/search exhaustion must not melt down the Claude pool on the same
-		// account, and vice versa via the shared model locks.
+		// Park only the engine's quota pool: image/search exhaustion must not melt down
+		// the same account's Claude pool, or vice versa.
 		s.parkAntigravityQuota(conn, modelName, modelName, upResp.StatusCode, string(errBody))
 		s.DB.UpdateConnectionHealth(conn.ID, conn.Data)
 		s.recordMediaUsage(r, providerID, modelName, conn.ID, endpoint, upResp.StatusCode, latencyMs)
@@ -84,10 +80,8 @@ func (s *Server) attemptMediaRequest(
 	return upResp, false, 0, nil
 }
 
-// walkMediaAccounts retries account-scoped media failures across the
-// provider's active pool, mirroring the chat/messages failover contract.
-// Returns the successful response, or (nil, status, errBody) when every
-// account failed terminally or the pool is exhausted.
+// walkMediaAccounts retries account-scoped failures across the active pool (chat/messages
+// contract); returns the response or (nil, status, errBody) when all accounts failed.
 func (s *Server) walkMediaAccounts(
 	r *http.Request,
 	providerID, modelName, endpoint string,
@@ -124,8 +118,8 @@ func (s *Server) walkMediaAccounts(
 	return nil, lastConnID, lastStatus, lastBody
 }
 
-// resolveMediaPool lists active connections for a media provider and picks
-// the first eligible account, so handlers can walk the pool on failure.
+// resolveMediaPool lists active connections and picks the first eligible account so
+// handlers can walk the pool on failure.
 func (s *Server) resolveMediaPool(providerID, modelName string) ([]model.ProviderConnection, *model.ProviderConnection) {
 	conns, err := s.DB.ListConnectionsByProvider(providerID)
 	if err != nil || len(conns) == 0 {
@@ -139,10 +133,8 @@ func (s *Server) resolveMediaPool(providerID, modelName string) ([]model.Provide
 	return conns, first
 }
 
-// writeMediaPoolUnavailable splits the two reasons resolveMediaPool returns a
-// nil first account: an empty pool (no enabled connection) is persistent, so it
-// answers 404 model_not_found; a populated pool where every account is cooling
-// is transient, so it answers 503 + Retry-After (chat-pipeline parity).
+// writeMediaPoolUnavailable: empty pool is persistent → 404 model_not_found; fully
+// cooling pool is transient → 503 + Retry-After.
 func (s *Server) writeMediaPoolUnavailable(w http.ResponseWriter, conns []model.ProviderConnection, providerID string) {
 	if len(conns) == 0 {
 		writeModelNotFoundError(w, fmt.Sprintf("no active credentials for provider: %s", providerID))

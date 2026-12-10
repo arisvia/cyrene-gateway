@@ -41,18 +41,13 @@ type usageContext struct {
 	Provider     string
 	Model        string
 	ConnectionID string
-	// AuthType is how this connection authenticates ("oauth", "api-key",
-	// "access_token"). It decides whether a computed cost is money spent or a
-	// list-price equivalent: a channel can offer both modes, and only the OAuth
-	// one bills a flat fee. The registry's default is not a substitute — kimi,
-	// qoder and xai all default to oauth and all accept an api-key that is
-	// metered.
+	// AuthType ("oauth"/"api-key"/"access_token") decides whether cost is money spent or
+	// list-price equivalent (only OAuth bills flat); the registry default is not a
+	// substitute — kimi/qoder/xai default oauth but accept metered api-keys.
 	AuthType string
 	APIKey   string
-	// APIKeyID and APIKeyName identify the dispatching key. The bare value in
-	// APIKey is the secret itself, which is neither readable nor stable enough
-	// to group reporting by: keys get renamed, and deleted keys leave rows that
-	// can no longer be resolved back to anything.
+	// APIKeyID/APIKeyName identify the dispatching key stably; the bare APIKey secret is
+	// neither readable nor rename/delete-safe for grouping reports.
 	APIKeyID   string
 	APIKeyName string
 	Endpoint   string
@@ -64,14 +59,13 @@ type usageContext struct {
 	ClientVersion string
 	// RawUA is retained only to explain an "other" classification.
 	RawUA string
-	// Turns is the number of user messages in the request, i.e. how many
-	// conversational exchanges the caller has had. Recorded because a 300k-token
-	// request means very different things at turn 2 and turn 60.
+	// Turns is the user-message count — a 300k-token request means very different things
+	// at turn 2 vs turn 60.
 	Turns int
 }
 
-// countTurnsRaw is countTurns for handlers that hold the raw Anthropic body
-// rather than the parsed OpenAI message list.
+// countTurnsRaw is countTurns for handlers holding the raw Anthropic body instead of
+// parsed OpenAI messages.
 func countTurnsRaw(body map[string]any) int {
 	raw, ok := body["messages"].([]any)
 	if !ok {
@@ -90,8 +84,8 @@ func countTurnsRaw(body map[string]any) int {
 	return n
 }
 
-// countTurns reports how many user-role messages the request carried. Only user
-// messages count: assistant/tool rows are the model's own history, not a turn.
+// countTurns counts user-role messages only: assistant/tool rows are the model's own
+// history, not turns.
 func countTurns(messages []Message) int {
 	n := 0
 	for _, m := range messages {
@@ -168,8 +162,8 @@ func extractAnthropicPrompt(reqBody map[string]any) string {
 	return ""
 }
 
-// FlexibleStop accepts either a single JSON string ("stop": "\n") or an array of strings,
-// matching the OpenAI Chat Completions specification.
+// FlexibleStop accepts a single JSON string or an array of strings, per the OpenAI Chat
+// Completions spec.
 type FlexibleStop []string
 
 func (fs *FlexibleStop) UnmarshalJSON(data []byte) error {
@@ -416,9 +410,8 @@ func (s *Server) handleSingleModelChat(w http.ResponseWriter, r *http.Request, r
 		}
 	}
 
-	// Walk the pool until an account serves the request. Without this loop a
-	// single exhausted or throttled account failed the client's request even
-	// when other accounts for the same provider had capacity.
+	// Walk the pool until an account serves, so one exhausted/throttled account cannot
+	// fail a request other accounts could serve.
 	sessionKey := requestSessionKey(r, rawBody)
 	tried := make(map[string]bool)
 	var lastStatus int
@@ -429,8 +422,8 @@ func (s *Server) handleSingleModelChat(w http.ResponseWriter, r *http.Request, r
 	for {
 		var conn *model.ProviderConnection
 		if pinned != nil {
-			// The client pinned a specific account: never silently serve from a
-			// different one. A failure here is reported, not failed over.
+			// A pinned account is never silently substituted; its failure is reported,
+			// not failed over.
 			if tried[pinned.ID] {
 				break
 			}
@@ -447,8 +440,7 @@ func (s *Server) handleSingleModelChat(w http.ResponseWriter, r *http.Request, r
 
 		retryable, status, body := s.attemptSingleModelChat(w, r, req, rawBody, modelInfo, providerInfo, conn)
 		if !retryable {
-			// Either the response was already streamed/proxied, or a terminal
-			// error was written. Nothing left to do.
+			// Response already streamed/proxied or a terminal error was written.
 			return
 		}
 		lastStatus, lastBody, lastProvider = status, body, conn.Provider
@@ -481,8 +473,8 @@ func (s *Server) handleSingleModelChat(w http.ResponseWriter, r *http.Request, r
 			writePoolUnavailable503(w, reason, conns)
 			return
 		}
-		// Every attempt failed without producing an HTTP status (specialized
-		// executors report their own terminal frames or a bare retryable flag).
+		// All attempts failed without an HTTP status (specialized executors emit their
+		// own terminal frames or a bare retryable flag).
 		reason := fmt.Sprintf("all accounts unavailable for provider: %s", modelInfo.Provider)
 		s.saveAbandonedRequestDetail(r, req, modelInfo, lastConnID, endpoint, startedAt, http.StatusServiceUnavailable, reason)
 		writePoolUnavailable503(w, reason, conns)
@@ -495,17 +487,10 @@ func (s *Server) handleSingleModelChat(w http.ResponseWriter, r *http.Request, r
 	w.Write(wrapErrorWithHint(lastStatus, lastBody, lastProvider))
 }
 
-// saveAbandonedRequestDetail writes the 请求明细 row for a request that ended
-// without ever being served: no credentials, every account cooling down, the
-// failover walk exhausted, or the client hanging up mid-wait.
-//
-// These paths replied with a JSON error and recorded nothing, so the loudest
-// failures were invisible in the panel — an empty request log looked like traffic
-// that never arrived instead of a provider that never answered, which is exactly
-// how a stuck upstream queue gets misread as a routing bug.
-//
-// Only the detail row is written, never the usage row: usage and cost are billing
-// surfaces, and a request the upstream never served consumed nothing.
+// saveAbandonedRequestDetail writes the 请求明细 row for never-served requests (no
+// credentials, all accounts cooling, failover exhausted, client hangup) so these failures
+// stay visible in the panel; only the detail row, never usage — billing surfaces must not
+// record consumption the upstream never served.
 func (s *Server) saveAbandonedRequestDetail(r *http.Request, req ChatCompletionRequest, modelInfo model.ModelInfo, connID, endpoint string, startedAt time.Time, status int, reason string) {
 	if s.DB == nil || modelInfo.Provider == "" || modelInfo.Model == "" {
 		return
@@ -553,12 +538,9 @@ func (s *Server) saveAbandonedRequestDetail(r *http.Request, req ChatCompletionR
 	s.publishRequestEvent(r, RequestEvent{Type: "failed", Provider: modelInfo.Provider, Model: modelInfo.Model, Status: statusStr, Endpoint: endpoint, Client: client, LatencyMs: int64(latencyMs)})
 }
 
-// attemptSingleModelChat runs one request against one connection.
-//
-// retryable=true means this account failed in a way another account might not
-// repeat (quota exhausted, throttled, transport error) and nothing has been
-// written to w, so the caller may try again. retryable=false means the response
-// is complete — either the body was proxied or a terminal error was written.
+// attemptSingleModelChat runs one request on one connection; retryable=true means an
+// account-scoped failure (quota/throttle/transport) with nothing written to w, false
+// means the response is complete (proxied or terminal error written).
 func (s *Server) attemptSingleModelChat(
 	w http.ResponseWriter,
 	r *http.Request,
@@ -601,7 +583,7 @@ func (s *Server) attemptSingleModelChat(
 	endpoint := resolveRequestEndpoint(r, "/v1/chat/completions")
 	s.publishRequestEvent(r, RequestEvent{Type: "routing", Provider: modelInfo.Provider, Model: modelInfo.Model, Endpoint: endpoint, Status: "routing"})
 
-	// Phase 9: Use proxy-aware HTTP client
+	// Use the proxy-aware HTTP client
 	start := time.Now()
 	clientTimeout := 5 * time.Minute
 	if upstreamStream {
@@ -610,10 +592,8 @@ func (s *Server) attemptSingleModelChat(
 	client := s.getHTTPClient(clientTimeout)
 	resp, err := client.Do(upstreamReq)
 	if err != nil && r.Context().Err() == nil && provider.IsReplayableTransportError(err) {
-		// In-place micro-retry for stale-socket transport errors only: replaying a
-		// request the upstream edge never received preserves the prompt KV cache
-		// and costs nothing, while anything that may already have reached the model
-		// (response-header timeout, refused route) goes to cross-account failover
+		// Micro-retry only stale-socket errors the upstream edge never received (free
+		// replay, preserves KV cache); anything possibly already at the model fails over
 		// instead of risking a second billed completion.
 		time.Sleep(200 * time.Millisecond)
 		if retryReq, _, retryErr := provider.PrepareUpstreamRequest(r.Context(),
@@ -641,9 +621,8 @@ func (s *Server) attemptSingleModelChat(
 	}
 	if err != nil {
 		if r.Context().Err() != nil {
-			// The client hung up (closed tab, interrupted agent). Record it: a
-			// canceled turn is exactly what an operator needs to see when asking
-			// why a provider looks slow, and this path used to vanish silently.
+			// Client hung up: record the cancel so operators can see it instead of the
+			// turn vanishing silently.
 			s.saveAbandonedRequestDetail(r, req, modelInfo, conn.ID, endpoint, start, 499,
 				"client canceled while waiting for the upstream response: "+err.Error())
 			return false, 0, nil
@@ -656,7 +635,7 @@ func (s *Server) attemptSingleModelChat(
 		return true, http.StatusBadGateway, []byte("upstream request failed: " + msg)
 	}
 	defer resp.Body.Close()
-	// Phase 9: On-401 retry with token refresh
+	// On 401, retry once after refreshing the token
 	if resp.StatusCode == http.StatusUnauthorized && conn.Data.RefreshToken != "" {
 		errBody, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
@@ -738,27 +717,22 @@ func (s *Server) attemptSingleModelChat(
 		}
 		s.publishRequestEvent(r, RequestEvent{Type: "request", Provider: modelInfo.Provider, Model: modelInfo.Model, Status: statusStr, Endpoint: endpoint, LatencyMs: int64(latencyMs)})
 
-		// Account-scoped failures (quota exhausted, throttled) are worth another
-		// account; request-scoped 4xx are not.
+		// Account-scoped failures (quota/throttle) are worth another account;
+		// request-scoped 4xx are not.
 		if provider.CheckFallbackError(resp.StatusCode, string(errBody), conn.Data.BackoffLevel).ShouldFallback {
 			return true, resp.StatusCode, errBody
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(resp.StatusCode)
-		// Wrap error with actionable hint (Phase 26 Error UX)
+		// Wrap error with actionable hint
 		w.Write(wrapErrorWithHint(resp.StatusCode, errBody, modelInfo.Provider))
 		return false, 0, nil
 	}
 
-	// Zero-output guard (CLIProxyAPI zeroOutputGuard / Portkey NotNull parity):
-	// CLI-backed upstreams occasionally answer 200 with an empty assistant
-	// message and a non-final finish_reason. Delivering that as a clean turn
-	// hides a broken account. Gate on the response's actual Content-Type, not
-	// the request's stream flag: ForceStream providers may still answer plain
-	// JSON, and a real SSE body must never be buffered here (TTFT). Qoder and
-	// Antigravity already returned above with their own guards.
-	// The account gets the transient cooldown so the pool walk moves on; when
-	// every account is empty the client gets an honest 502 instead of a blank.
+	// Zero-output guard: CLI upstreams sometimes answer 200 with an empty assistant
+	// message. Gate on the response Content-Type, not the stream flag (ForceStream may
+	// answer plain JSON; real SSE must never be buffered), cool the account and fail
+	// over. Qoder/Antigravity have their own guards above.
 	if !strings.Contains(resp.Header.Get("Content-Type"), "text/event-stream") {
 		respBytes, readErr := io.ReadAll(resp.Body)
 		resp.Body.Close()
@@ -781,14 +755,13 @@ func (s *Server) attemptSingleModelChat(
 					"client canceled while reading upstream response: "+sanitizeTransportError(readErr))
 				return false, 0, nil
 			}
-			// The body died mid-read: same class as a transport failure, never
-			// a silent empty 200 to the client.
+			// Body died mid-read: a transport-class failure, never a silent empty 200.
 			return true, http.StatusBadGateway, []byte(`{"error":{"message":"failed to read upstream response","type":"upstream_error"}}`)
 		}
 	}
 
-	// Response headers arrived; account health is cleared only once the stream or
-	// body yields valid non-error output so frame-1 200 envelopes never reset backoff.
+	// Headers arrived, but health is cleared only on valid non-error output so frame-1
+	// 200 envelopes never reset backoff.
 	s.publishRequestEvent(r, RequestEvent{Type: "upstream_connected", Provider: modelInfo.Provider, Model: modelInfo.Model, Status: "upstream_connected", Endpoint: endpoint})
 
 	// Proxy the response with format translation
@@ -841,16 +814,14 @@ func (s *Server) proxyResponseWithConn(w http.ResponseWriter, r *http.Request, r
 		return s.proxyNonStreamingWithConn(w, r, resp, format, model, uc, conn)
 	}
 	if !isSSE {
-		// The client asked for SSE but the upstream ignored stream=true. Parsing a
-		// plain JSON body as SSE would drop the answer and end with a bogus
-		// "stream ended before completion" error, so synthesize one chunk instead.
+		// Upstream ignored stream=true: parsing plain JSON as SSE would drop the answer,
+		// so synthesize one chunk instead.
 		return s.streamFromJSONResponseWithConn(w, r, resp, format, model, uc, conn)
 	}
 	return s.proxyStreamingWithConn(w, r, resp, format, model, uc, conn)
 }
 
-// extractUsageByFormat pulls token accounting out of an upstream body regardless
-// of the dialect it speaks.
+// extractUsageByFormat pulls token accounting from an upstream body in any dialect.
 func extractUsageByFormat(format translator.Format, body []byte) usage.Usage {
 	switch format {
 	case translator.FormatAnthropic:
@@ -864,8 +835,8 @@ func extractUsageByFormat(format translator.Format, body []byte) usage.Usage {
 	}
 }
 
-// streamFromJSONResponse converts a non-SSE upstream body into a single-chunk SSE
-// stream so a streaming client still receives the answer.
+// streamFromJSONResponse converts a non-SSE body into a single-chunk SSE stream so
+// streaming clients still receive the answer.
 func (s *Server) streamFromJSONResponseWithConn(w http.ResponseWriter, r *http.Request, resp *http.Response, format translator.Format, model string, uc *usageContext, conn *model.ProviderConnection) (bool, int, []byte) {
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
@@ -1018,8 +989,8 @@ func (s *Server) streamFromJSONResponseWithConn(w http.ResponseWriter, r *http.R
 	return false, 0, nil
 }
 
-// extractOpenAIMessageText returns the assistant text of a non-streaming OpenAI
-// body, used for usage bookkeeping.
+// extractOpenAIMessageText returns the assistant text of a non-streaming OpenAI body for
+// usage bookkeeping.
 func extractOpenAIMessageText(body []byte) string {
 	var resp struct {
 		Choices []struct {
@@ -1235,8 +1206,8 @@ func (s *Server) aggregateSSEToNonStreamingWithConn(w http.ResponseWriter, r *ht
 				if retry, st, eb := s.tryGenericPreHeaderFailover(conn, uc, mustJSON(map[string]json.RawMessage{"error": chunk.Error})); retry {
 					return true, st, eb
 				}
-				// A 502 the client was handed must still show up in usage, or the
-				// failed request is invisible in stats and in the detail list.
+				// A 502 handed to the client must still appear in usage, or the failure
+				// is invisible in stats and the detail list.
 				if uc != nil {
 					uc.Status = http.StatusBadGateway
 				}
@@ -1425,8 +1396,8 @@ func (s *Server) proxyNonStreamingWithConn(w http.ResponseWriter, r *http.Reques
 	return false, 0, nil
 }
 
-// proxyStreamingWithConn handles SSE streaming, deferring 200 header commit until
-// the first non-error SSE event arrives so frame-1 quota/auth errors can fail over.
+// proxyStreamingWithConn defers the 200 header commit until the first non-error SSE event
+// so frame-1 quota/auth errors can still fail over.
 func (s *Server) proxyStreamingWithConn(w http.ResponseWriter, r *http.Request, resp *http.Response, format translator.Format, model string, uc *usageContext, conn *model.ProviderConnection) (bool, int, []byte) {
 	flush := func() {
 		if flusher, ok := w.(http.Flusher); ok {
@@ -1548,8 +1519,8 @@ func (s *Server) proxyStreamingWithConn(w http.ResponseWriter, r *http.Request, 
 				} else {
 					_, _ = fmt.Fprintf(w, "data: %s\n\n", chunkData)
 				}
-				// The upstream failed in-band: same status and bookkeeping as the
-				// other upstream failures, so the row is not lost from usage.
+				// In-band upstream failure: same status and bookkeeping as other failures
+				// so the row is not lost from usage.
 				if uc != nil {
 					uc.Status = http.StatusBadGateway
 					uc.Response = respBuilder.String()
@@ -1605,19 +1576,16 @@ func (s *Server) proxyStreamingWithConn(w http.ResponseWriter, r *http.Request, 
 	return false, 0, nil
 }
 
-// extractRequestAPIKey extracts the caller credential for usage attribution.
-// Delegates to the shared auth.ExtractAPIKey so every inbound protocol surface
-// (OpenAI, Anthropic x-api-key, Gemini x-goog-api-key / ?key=) attributes
-// consistently from one site (AGENTS.md §7).
+// extractRequestAPIKey delegates to auth.ExtractAPIKey so every protocol surface (OpenAI,
+// Anthropic x-api-key, Gemini x-goog-api-key / ?key=) attributes usage from one site
+// (AGENTS.md §7).
 func extractRequestAPIKey(r *http.Request) string {
 	return auth.ExtractAPIKey(r)
 }
 
-// extractRequestAPIKeyIdentity returns the dispatching key's id and name.
-//
-// Prefers the authenticated key from context. Usage rows group on the id and
-// display the name, so a renamed key updates every historical row, and a
-// deleted key can at least be shown as deleted instead of as an opaque secret.
+// extractRequestAPIKeyIdentity returns the dispatching key's id and name, preferring the
+// authenticated context key: rows group on the stable id and display the editable name,
+// so renames update history and deleted keys stay explainable.
 func extractRequestAPIKeyIdentity(r *http.Request) (id, name string) {
 	if keyObj := auth.APIKeyFromContext(r.Context()); keyObj != nil {
 		return keyObj.ID, keyObj.Name
@@ -1625,8 +1593,8 @@ func extractRequestAPIKeyIdentity(r *http.Request) (id, name string) {
 	return "", ""
 }
 
-// resolveRequestEndpoint extracts the original request endpoint, respecting
-// proxy adapter overrides (e.g. X-Cyrene-Original-Endpoint) or default fallback.
+// resolveRequestEndpoint returns the original endpoint, honoring adapter overrides
+// (X-Cyrene-Original-Endpoint) or the default fallback.
 func resolveRequestEndpoint(r *http.Request, defaultEndpoint string) string {
 	if r == nil {
 		return defaultEndpoint

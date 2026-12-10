@@ -11,14 +11,14 @@ import (
 	"github.com/arisvia/cyrene-gateway/internal/model"
 )
 
-// Model locks are stored in providerSpecificData under modelLock_<model>; the
-// account-wide sentinel is modelLock___all.
+// Model locks live in providerSpecificData under modelLock_<model>; account-wide sentinel
+// is modelLock___all.
 const (
 	modelLockPrefix = "modelLock_"
 	allModelsSuffix = "__all"
 )
 
-// Backoff configuration for rate limits (mirrors 9router errorConfig.js)
+// Backoff configuration for rate limits.
 const (
 	BackoffBase     = 2 * time.Second
 	BackoffMax      = 5 * time.Minute
@@ -29,25 +29,18 @@ const (
 	CooldownLong  = 2 * time.Minute
 	CooldownShort = 5 * time.Second
 
-	// CooldownQuota parks an account whose own quota is used up. Retrying it
-	// seconds later cannot succeed, so it stays out of the rotation long enough
-	// for the other accounts to carry the load.
+	// CooldownQuota parks an exhausted account: retrying seconds later cannot succeed, so
+	// others carry the load.
 	CooldownQuota = 15 * time.Minute
 
-	// CooldownTOS parks an account suspended by upstream Terms-of-Service
-	// enforcement (Antigravity TOS_VIOLATION). Retrying cannot succeed until
-	// the account is appealed or re-authorized; a 24-hour park stops the
-	// failover loop from hammering a banned credential every 2 minutes.
+	// CooldownTOS parks a TOS-suspended account (Antigravity TOS_VIOLATION) 24h: retry
+	// cannot succeed until appeal/re-auth.
 	CooldownTOS = 24 * time.Hour
 )
 
-// ErrorRule defines a classification rule for upstream errors.
-//
-// Code is an exact match against a machine-readable identifier the upstream put in
-// its own error body (error.code, error.status, error.type and their top-level
-// twins). Text is a substring match on the serialised error, kept for vendors whose
-// only signal is prose. Code rules are consulted first: a vendor rephrasing a
-// message then degrades the wording match, not the classification.
+// ErrorRule classifies upstream errors. Code exactly matches a structured identifier;
+// Text is a prose substring fallback. Code rules run first so a vendor rephrasing a
+// message degrades the wording match, not the classification.
 type ErrorRule struct {
 	Code       string        // exact match on a structured error identifier
 	Text       string        // substring match (case-insensitive) on error message
@@ -56,20 +49,17 @@ type ErrorRule struct {
 	Backoff    bool          // use exponential backoff
 }
 
-// ErrorRules are checked top-to-bottom: structured codes first, then text rules,
-// then status rules.
+// ErrorRules are checked top-to-bottom: structured codes first, then text rules, then
+// status rules.
 var ErrorRules = []ErrorRule{
 	// Non-fallback deterministic errors
 	{Status: 400, CooldownMs: 0},
 	{Status: 404, CooldownMs: 0},
 	{Status: 422, CooldownMs: 0},
 
-	// Quota-class identifiers. Kept ahead of the throttle wording below because an
-	// account out of credits must leave the rotation for minutes, not retry in
-	// seconds: Antigravity reports the gRPC status RESOURCE_EXHAUSTED or Google's
-	// camelCase rateLimitExceeded, OpenAI its error.code insufficient_quota /
-	// rate_limit_exceeded. The prose rules that follow stay for bodies that carry
-	// no JSON at all.
+	// Quota-class identifiers stay ahead of throttle wording: out of credits means
+	// minutes out of rotation, not a seconds-long retry; the prose rules below cover
+	// bodies that carry no JSON at all.
 	{Code: "resource_exhausted", CooldownMs: CooldownQuota},
 	{Code: "ratelimitexceeded", CooldownMs: CooldownQuota},
 	{Code: "rate_limit_exceeded", CooldownMs: CooldownQuota},
@@ -78,14 +68,13 @@ var ErrorRules = []ErrorRule{
 	{Code: "usage_limit_reached", CooldownMs: CooldownQuota},
 	{Code: "billing_hard_limit_reached", CooldownMs: CooldownQuota},
 	{Code: "exceeded_current_quota_error", CooldownMs: CooldownQuota},
-	// Anthropic's stream/error type for a saturated region: a real throttle, so it
-	// backs off rather than parks.
+	// Anthropic overloaded_error is a real throttle (saturated region), so backoff rather
+	// than park.
 	{Code: "overloaded_error", Backoff: true},
 	{Code: "rate_limit_error", Backoff: true},
 
 	// Text-based rules
-	// Account-level TOS suspension: the error body carries reason TOS_VIOLATION
-	// and an appeal_url. Park long instead of the generic 403 two-minute cooldown.
+	// TOS_VIOLATION suspension parks long instead of the generic 403 two-minute cooldown.
 	{Text: "tos_violation", CooldownMs: CooldownTOS},
 	{Text: "no credentials", CooldownMs: CooldownLong},
 	{Text: "request not allowed", CooldownMs: CooldownShort},
@@ -93,16 +82,13 @@ var ErrorRules = []ErrorRule{
 	{Text: "freetiererror", CooldownMs: 0},             // Non-fallback: unauthenticated free tier blocked upstream
 	{Text: "only be used from within opencode", CooldownMs: 0},
 
-	// Vendor wording, for error bodies that carry no structured identifier:
-	// Antigravity's canonical gRPC prose "Resource has been exhausted (e.g. check
-	// quota).", CodeBuddy's "usage limit" / "insufficient credits", the plan-limit
-	// sentences Qoder and MiniMax put in plain messages.
+	// Vendor prose for bodies with no structured identifier (Antigravity gRPC wording,
+	// CodeBuddy credits, Qoder/MiniMax plan limits).
 	{Text: "resource_exhausted", CooldownMs: CooldownQuota},
 	{Text: "resource exhausted", CooldownMs: CooldownQuota},
 	{Text: "has been exhausted", CooldownMs: CooldownQuota},
-	// Google reports the enum spelling without spaces; the prose form
-	// "rate limit exceeded" stays on the backoff path below because it usually
-	// means a momentary throttle rather than exhausted credits.
+	// Enum spelling parks; the spaced prose "rate limit exceeded" below usually means a
+	// momentary throttle, so it backs off.
 	{Text: "ratelimitexceeded", CooldownMs: CooldownQuota},
 	{Text: "rate_limit_exceeded", CooldownMs: CooldownQuota},
 	{Text: "quota exceeded", CooldownMs: CooldownQuota},
@@ -145,8 +131,7 @@ type FallbackResult struct {
 	NewBackoffLevel   int
 }
 
-// GetQuotaCooldown calculates exponential backoff cooldown.
-// Level 1: 2s, Level 2: 4s, Level 3: 8s... → max 5min
+// GetQuotaCooldown: exponential backoff 2s, 4s, 8s... capped at 5min.
 func GetQuotaCooldown(backoffLevel int) time.Duration {
 	level := max(backoffLevel-1, 0)
 	cooldown := BackoffBase
@@ -203,11 +188,9 @@ func collectEnvelopeSignals(env upstreamErrorEnvelope, signals map[string]bool) 
 	}
 }
 
-// upstreamErrorSignals collects the machine-readable identifiers an upstream put in
-// its error body — gRPC status enums (RESOURCE_EXHAUSTED), Google's camelCase
-// statuses (rateLimitExceeded), OpenAI/Anthropic error codes and types, and numeric
-// vendor codes such as CodeBuddy's 14003 — lowercased for exact comparison. A body
-// that is not JSON yields nothing and classification falls back to its prose rules.
+// upstreamErrorSignals collects lowercased machine-readable identifiers (gRPC enums,
+// Google camelCase statuses, OpenAI/Anthropic codes/types, numeric vendor codes like
+// CodeBuddy 14003); non-JSON bodies fall back to prose rules.
 func upstreamErrorSignals(errorText string) map[string]bool {
 	trimmed := strings.TrimSpace(errorText)
 	if !strings.Contains(trimmed, "{") {
@@ -237,11 +220,9 @@ func CheckFallbackError(status int, errorText string, backoffLevel int) Fallback
 	lowerErr := strings.ToLower(errorText)
 	signals := upstreamErrorSignals(errorText)
 
-	// Model-level saturation (e.g. CodeBuddy 14003 "Model busy. Please switch models
-	// or retry later"): the upstream model pool is overloaded, which is not this
-	// account being out of credits, so the account only steps aside briefly. The code
-	// is matched exactly — as prose the same digits inside any other payload (a token
-	// count, a request id) read as a saturated model.
+	// Model saturation (CodeBuddy 14003 "model busy") is an overloaded upstream pool, not
+	// exhausted credits: brief step-aside. 14003 matches exactly — as prose the digits
+	// false-positive on token counts and request ids.
 	if signals["14003"] || strings.Contains(lowerErr, "model busy") {
 		return FallbackResult{
 			ShouldFallback:    true,
@@ -277,10 +258,9 @@ func CheckFallbackError(status int, errorText string, backoffLevel int) Fallback
 		}
 	}
 
-	// 2. Text-based rules take precedence over status (e.g. quota exceeded on any
-	// status code). Quota exhaustion is listed ahead of the generic rate-limit
-	// wording: an account that is out of credits must leave the rotation for the
-	// longer window instead of backing off for a couple of seconds.
+	// 2. Text rules beat status; quota exhaustion is listed before generic rate-limit
+	//    wording so an out-of-credits account leaves rotation for the longer window
+	//    instead of backing off seconds.
 	for _, rule := range ErrorRules {
 		if rule.Text != "" && lowerErr != "" && strings.Contains(lowerErr, rule.Text) {
 			if res, ok := apply(rule); ok {
@@ -298,9 +278,8 @@ func CheckFallbackError(status int, errorText string, backoffLevel int) Fallback
 		}
 	}
 
-	// 4. Request-scoped client errors that matched no rule above (context length overflow,
-	// payload too large 413, invalid request body 400/422).
-	// Cooling the account down for request-scoped errors unfairly locks healthy connections.
+	// 4. Unmatched request-scoped 4xx (context overflow, 413, bad body): cooling the
+	//    account would lock healthy connections.
 	if status >= 400 && status < 500 && status != 401 && status != 402 && status != 403 && status != 429 {
 		return FallbackResult{ShouldFallback: false, Cooldown: 0}
 	}
@@ -336,31 +315,26 @@ func lockBlocks(data map[string]any, key string) bool {
 	return err == nil && t.After(time.Now())
 }
 
-// QuotaChecker is a function that returns the current usage count for a connection
-// within its quota period. If nil, quota checks are skipped.
+// QuotaChecker returns a connection's usage within its quota period; nil skips quota
+// checks.
 type QuotaChecker func(connectionID string, period string) int
 
-// SelectCredential picks the best available connection for a provider.
-// It respects priority ordering, cooldown state, model locks, quota limits, and an exclude set.
+// SelectCredential picks the best connection respecting priority, cooldowns, model locks,
+// quota, and the exclude set.
 func SelectCredential(conns []model.ProviderConnection, modelName string, excludeIDs map[string]bool) *model.ProviderConnection {
 	return SelectCredentialWithQuota(conns, modelName, excludeIDs, nil)
 }
 
-// SelectCredentialWithQuota extends SelectCredential with quota awareness.
-// For dual-auth providers (AuthModes includes both "oauth" and "apikey"),
-// OAuth connections are preferred over API key connections (9router accountFallback parity).
-//
-// Connections are grouped into priority tiers (ascending). Only the first tier that
-// still has an eligible connection is used, and requests rotate round-robin inside
-// that tier so equal-priority accounts share the load instead of the first row
-// absorbing all traffic.
+// SelectCredentialWithQuota adds quota awareness; dual-auth providers prefer OAuth over
+// API keys. Only the first priority tier with eligible connections serves, rotating
+// round-robin inside it so equal-priority accounts share load.
 func SelectCredentialWithQuota(conns []model.ProviderConnection, modelName string, excludeIDs map[string]bool, quotaFn QuotaChecker) *model.ProviderConnection {
 	pool := eligiblePool(conns, modelName, excludeIDs, quotaFn, time.Now())
 	return pickFromPool(pool)
 }
 
-// eligiblePool returns the active rotation pool: the first priority tier (OAuth
-// prefix within it) that still holds eligible connections, or nil when none do.
+// eligiblePool returns the first priority tier (OAuth prefix within it) still holding
+// eligible connections, or nil.
 func eligiblePool(conns []model.ProviderConnection, modelName string, excludeIDs map[string]bool, quotaFn QuotaChecker, now time.Time) []*model.ProviderConnection {
 	eligible := make([]*model.ProviderConnection, 0, len(conns))
 	for i := range conns {
@@ -374,9 +348,8 @@ func eligiblePool(conns []model.ProviderConnection, modelName string, excludeIDs
 		return nil
 	}
 
-	// Order: OAuth ahead of API keys (dual-auth fallback parity), then ascending
-	// priority. Sort is stable so the caller's ordering still breaks exact ties
-	// deterministically.
+	// OAuth ahead of API keys, then ascending priority; stable sort keeps caller order
+	// breaking exact ties.
 	sort.SliceStable(eligible, func(i, j int) bool {
 		iOAuth, jOAuth := isOAuthConnection(eligible[i]), isOAuthConnection(eligible[j])
 		if iOAuth != jOAuth {
@@ -392,8 +365,8 @@ func eligiblePool(conns []model.ProviderConnection, modelName string, excludeIDs
 	}
 	tierConns := eligible[:tierEnd]
 
-	// The sort hoists OAuth, so inside a tier they form a prefix: rotate only among
-	// OAuth accounts when the tier has any, otherwise among the API-key ones.
+	// Sort hoists OAuth into a tier prefix: rotate among OAuth accounts when the tier has
+	// any, else among API-key ones.
 	pool := tierConns
 	oauthCount := 0
 	for oauthCount < len(tierConns) && isOAuthConnection(tierConns[oauthCount]) {
@@ -405,15 +378,11 @@ func eligiblePool(conns []model.ProviderConnection, modelName string, excludeIDs
 	return pool
 }
 
-// pickFromPool rotates round-robin inside the active pool, but only among the
-// accounts sharing the most urgent quota deadline. Exhaustible credits are lost
-// when they expire, so an account refilling in 29 days must not absorb a request
-// while a sibling refills in 4 days. Accounts with no known deadline form the
-// back group, so grouping never lets an unmeasured account outrank a measured
-// one.
-//
-// The round-robin key stays keyed on the stored priority: the deadline group is
-// derived from data, not configuration, so counters must not jump when it moves.
+// pickFromPool rotates round-robin only among accounts sharing the most urgent quota
+// deadline: expiring credits are lost if unused, so a 29-day refill must not absorb
+// requests while a sibling refills in 4 days. Unknown deadlines form the back group. The
+// round-robin key stays on stored priority — the data-derived deadline group must not
+// move counters.
 func pickFromPool(pool []*model.ProviderConnection) *model.ProviderConnection {
 	if len(pool) == 0 {
 		return nil
@@ -428,13 +397,9 @@ func pickFromPool(pool []*model.ProviderConnection) *model.ProviderConnection {
 	return group[credentialRoundRobin.next(key, len(group))]
 }
 
-// urgentGroup returns the leading run of accounts whose deadline falls within
-// quotaDeadlineGroupSlack of the soonest one. Deadlines come from remote quota
-// APIs and never agree to the second, so exact matching would let the single
-// earliest account absorb every request while its siblings idle.
-//
-// With no known deadlines it is the whole pool, which reproduces the previous
-// all-accounts rotation exactly.
+// urgentGroup returns the leading run within quotaDeadlineGroupSlack of the soonest
+// deadline: remote quota APIs never agree to the second, so exact matching would starve
+// siblings. No known deadlines means the whole pool (legacy rotation).
 func urgentGroup(ordered []*model.ProviderConnection, now time.Time) []*model.ProviderConnection {
 	if len(ordered) == 0 {
 		return nil
@@ -443,10 +408,8 @@ func urgentGroup(ordered []*model.ProviderConnection, now time.Time) []*model.Pr
 	if lead.IsZero() {
 		return ordered
 	}
-	// Outside the urgent window nothing is about to be wasted, so there is no
-	// reason to narrow the rotation: 29-day and 30-day siblings must share the
-	// load. Collapsing them onto one account halves throughput and pushes that
-	// account into rate limits for no benefit.
+	// Outside the urgent window nothing is about to be wasted; narrowing rotation would
+	// halve throughput and rate-limit one account for no benefit.
 	if !QuotaDeadlineIsUrgent(lead, now) {
 		return ordered
 	}
@@ -461,9 +424,7 @@ func urgentGroup(ordered []*model.ProviderConnection, now time.Time) []*model.Pr
 	return ordered[:end]
 }
 
-// connEligible reports whether a connection may serve a request right now:
-// not excluded (already tried), active, out of cooldown, unlocked for the
-// model, and under its quota.
+// connEligible: not excluded, active, out of cooldown, model-unlocked, and under quota.
 func connEligible(c *model.ProviderConnection, modelName string, excludeIDs map[string]bool, quotaFn QuotaChecker, now time.Time) bool {
 	// Skip excluded connections (already tried and failed)
 	if excludeIDs != nil && excludeIDs[c.ID] {
@@ -502,17 +463,11 @@ func connEligible(c *model.ProviderConnection, modelName string, excludeIDs map[
 	return true
 }
 
-// SelectCredentialSticky is SelectCredentialWithQuota plus session affinity:
-// consecutive turns of the same conversation resolve to the same account so the
-// upstream prompt KV cache stays warm (the omnicell-router idea — most routers
-// round-robin conversations apart and pay full prompt cost every turn).
-//
-// A binding only survives while the account is inside the ACTIVE priority-tier
-// pool: if it cools down, locks, exhausts quota, or gets excluded mid-request,
-// selection falls back to the normal ordering and rebinds. Crucially, when a
-// higher tier recovers (its connections re-enter the pool), the conversation
-// migrates back — priority semantics are never traded away for cache warmth,
-// and the sliding TTL cannot strand a session on a backup tier forever.
+// SelectCredentialSticky adds session affinity so consecutive turns hit the same account
+// and keep the upstream KV cache warm. A binding lives only while the account stays in
+// the ACTIVE priority-tier pool; when a higher tier recovers the session migrates back —
+// priority is never traded for cache warmth, and the sliding TTL cannot strand a session
+// on a backup tier.
 func SelectCredentialSticky(conns []model.ProviderConnection, modelName string, excludeIDs map[string]bool, quotaFn QuotaChecker, sessionKey string) *model.ProviderConnection {
 	if sessionKey == "" {
 		return SelectCredentialWithQuota(conns, modelName, excludeIDs, quotaFn)
@@ -538,21 +493,20 @@ func SelectCredentialSticky(conns []model.ProviderConnection, modelName string, 
 	return chosen
 }
 
-// Account routing strategies control whether multi-turn requests stick to one
-// account (warm KV cache) or rotate per request (even quota consumption).
+// Routing strategies: stick to one account (warm KV cache) vs rotate per request (even
+// quota consumption).
 const (
 	RoutingStrategyAffinity = "affinity"
 	RoutingStrategyBalanced = "balanced"
 )
 
-// IsValidAccountRoutingStrategy reports whether strategy is empty (default)
-// or a recognized multi-account scheduling mode.
+// IsValidAccountRoutingStrategy accepts empty (default) or a recognized scheduling mode.
 func IsValidAccountRoutingStrategy(strategy string) bool {
 	return strategy == "" || strategy == RoutingStrategyAffinity || strategy == RoutingStrategyBalanced
 }
 
-// SelectCredentialByStrategy picks between session-sticky KV-cache affinity
-// and per-request balanced rotation based on the gateway's routing setting.
+// SelectCredentialByStrategy picks session-sticky affinity vs balanced rotation per the
+// gateway's routing setting.
 func SelectCredentialByStrategy(conns []model.ProviderConnection, modelName string, excludeIDs map[string]bool, quotaFn QuotaChecker, sessionKey, strategy string) *model.ProviderConnection {
 	if strategy == RoutingStrategyBalanced || sessionKey == "" {
 		return SelectCredentialWithQuota(conns, modelName, excludeIDs, quotaFn)
@@ -607,8 +561,8 @@ func ModelLockKeys(data map[string]any) []string {
 	return keys
 }
 
-// ModelLockRemovalPatch maps each model lock to nil so a targeted provider-data
-// update deletes exactly those keys. Nil means the connection holds no locks.
+// ModelLockRemovalPatch maps each lock key to nil for targeted deletion; nil means the
+// connection holds no locks.
 func ModelLockRemovalPatch(data map[string]any) map[string]any {
 	keys := ModelLockKeys(data)
 	if len(keys) == 0 {

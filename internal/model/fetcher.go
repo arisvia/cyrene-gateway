@@ -15,8 +15,8 @@ import (
 // CacheTTL is how long live-fetched model metadata stays valid.
 const CacheTTL = 24 * time.Hour
 
-// ModelsFetchConfig describes a provider's live model-catalog endpoint
-// (Phase 36 T6): where to fetch and how to authenticate.
+// ModelsFetchConfig describes a provider's live model-catalog endpoint: where to fetch
+// and how to authenticate.
 type ModelsFetchConfig struct {
 	// URL is the full models endpoint. Empty = derive from BaseURL.
 	URL string
@@ -40,15 +40,9 @@ func (c *CachedModels) IsExpired() bool {
 	return time.Since(c.FetchedAt) > CacheTTL
 }
 
-// FetchModels fetches the model list from a provider's models endpoint and
-// normalizes the response into []ModelMetadata. The providerID determines
-// which normalizer to use.
-//
-// cfg (Phase 36 T6) selects the endpoint and auth scheme: cfg.URL empty means
-// derive "<baseURL>/models" (the default for most providers); cfg.Auth is
-// "bearer"
-// (default), "none" (public catalog), "query" (?key=<token>, gemini) or
-// "raw" (token verbatim in cfg.AuthHeader).
+// FetchModels fetches a provider's model list and normalizes it into []ModelMetadata;
+// providerID selects the normalizer. Empty cfg.URL derives "<baseURL>/models";
+// cfg.Auth selects the credential scheme (see ModelsFetchConfig).
 func FetchModels(client *http.Client, providerID, baseURL, apiKey, accessToken string, cfg ModelsFetchConfig) ([]ModelMetadata, error) {
 	if baseURL == "" && cfg.URL == "" {
 		return nil, fmt.Errorf("no base URL for provider %s", providerID)
@@ -64,7 +58,7 @@ func FetchModels(client *http.Client, providerID, baseURL, apiKey, accessToken s
 		return nil, err
 	}
 
-	// Auth injection per scheme (Phase 36 T6).
+	// Auth injection per scheme.
 	token := apiKey
 	if token == "" {
 		token = accessToken
@@ -101,9 +95,8 @@ func FetchModels(client *http.Client, providerID, baseURL, apiKey, accessToken s
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		// *url.Error embeds the full URL, which carries the API key whenever the
-		// catalog auths via query string. The caller writes this text into the
-		// API response and the system log, so scrub the key before wrapping.
+		// *url.Error embeds the full URL, which carries the key under query auth;
+		// scrub before the text reaches a response or log.
 		return nil, fmt.Errorf("fetch models: %s", redactURLError(err))
 	}
 	defer resp.Body.Close()
@@ -121,11 +114,9 @@ func FetchModels(client *http.Client, providerID, baseURL, apiKey, accessToken s
 	return normalizeModels(providerID, body)
 }
 
-// normalizeModels dispatches to the provider-specific normalizer. It performs NO
-// metadata enrichment: raw upstream values are returned as-is. The single models.dev
-// enrichment pass happens in the cache-write layer (handler/models.go) so every
-// provider — including the bespoke qoder/antigravity catalogs — is covered once and
-// serve paths read the already-enriched cache verbatim.
+// normalizeModels dispatches to the provider-specific normalizer, with NO enrichment: the
+// single models.dev pass lives in the cache-write layer (handler/models.go) so every
+// provider is covered once.
 func normalizeModels(providerID string, body []byte) ([]ModelMetadata, error) {
 	var models []ModelMetadata
 	var err error
@@ -178,7 +169,7 @@ func normalizeOpenAICompat(body []byte) ([]ModelMetadata, error) {
 	for _, m := range resp.Data {
 		meta := ModelMetadata{ID: m.ID}
 
-		// 1. Extract rich metadata from live payload if provided
+		// Extract rich metadata from the live payload if provided
 		if m.DisplayName != "" {
 			meta.DisplayName = m.DisplayName
 		} else if m.Name != "" {
@@ -214,8 +205,8 @@ func normalizeOpenAICompat(body []byte) ([]ModelMetadata, error) {
 			meta.Family = m.Capabilities.Family
 		}
 
-		// Missing specs are filled by the single models.dev enrichment pass in the
-		// cache-write layer (by id and display name) — never hardcoded here.
+		// Missing specs are filled by the cache-write layer's models.dev pass, never
+		// hardcoded here.
 		models = append(models, meta)
 	}
 	return models, nil
@@ -449,8 +440,8 @@ func normalizeAnthropic(body []byte) ([]ModelMetadata, error) {
 			ID:          m.ID,
 			DisplayName: m.DisplayName,
 		}
-		// Anthropic /v1/models ships only id + display_name; specs are filled by the
-		// single models.dev enrichment pass in the cache-write layer.
+		// Anthropic /v1/models ships only id + display_name; the cache-write layer fills
+		// specs.
 		models = append(models, meta)
 	}
 	return models, nil
@@ -555,8 +546,7 @@ func normalizeMistral(body []byte) ([]ModelMetadata, error) {
 			meta.Capabilities = []string{"chat"}
 		}
 
-		// Mistral upstream sends no display name; the cache-write layer fills it
-		// (and any missing specs) from models.dev before the models are stored.
+		// Mistral sends no display name; the cache-write layer fills it from models.dev.
 		models = append(models, meta)
 	}
 	return models, nil
@@ -593,10 +583,8 @@ func MergeMetadata(modelID string, userOverride *ModelMetadata, cached *ModelMet
 			result.Family = cached.Family
 		}
 		if cached.Created != 0 && result.Created == 0 {
-			// The cache row's stamp was written by EnrichModelsFromCatalog from the
-			// models.dev catalog, so reusing it after a catalog failure keeps the
-			// provenance honest instead of dropping a date already verified once.
-			// The guard is one-way: a live catalog hit always wins.
+			// The cached stamp came from models.dev via EnrichModelsFromCatalog;
+			// reuse it on catalog failure. One-way guard: a live catalog hit wins.
 			result.Created = cached.Created
 		}
 	}
@@ -654,9 +642,8 @@ func MergeMetadata(modelID string, userOverride *ModelMetadata, cached *ModelMet
 	return result
 }
 
-// EnrichModelsFromCatalog fills missing ContextLength, MaxOutput, Capabilities, Modalities,
-// and Family on live-fetched models using the static catalog, matching by ID and DisplayName in order.
-// Existing non-zero / non-empty values are never overwritten.
+// EnrichModelsFromCatalog fills missing metadata from the models.dev catalog, matching by
+// ID then DisplayName; existing non-zero / non-empty values are never overwritten.
 func EnrichModelsFromCatalog(models []ModelMetadata) {
 	for i := range models {
 		m := &models[i]
@@ -670,9 +657,8 @@ func EnrichModelsFromCatalog(models []ModelMetadata) {
 		if m.DisplayName == "" || m.DisplayName == m.ID {
 			m.DisplayName = cat.DisplayName
 		}
-		// Created only ever comes from models.dev — upstream catalogs do not
-		// publish a release stamp — so cached rows must carry it for the two read
-		// paths (cached vs live lookup) to agree.
+		// Created only ever comes from models.dev, so cached rows must carry it
+		// for cached and live reads to agree.
 		if m.Created == 0 {
 			m.Created = cat.Created
 		}
@@ -726,9 +712,8 @@ func inferCapabilities(modelID string, modalities []string) []string {
 	return caps
 }
 
-// redactURLError strips credentials from a transport error before it can reach
-// a response body or a log line. Query-string auth (gemini catalogs) puts the
-// key in the URL, and *url.Error keeps the whole URL.
+// redactURLError strips the URL (which carries the key under query auth) from a
+// transport error before it reaches a response or log.
 func redactURLError(err error) string {
 	var ue *url.Error
 	if !errors.As(err, &ue) {

@@ -7,12 +7,9 @@ import (
 	"github.com/arisvia/cyrene-gateway/internal/usage"
 )
 
-// handleConnectionCampaignClaim runs one check-then-claim round of the
-// upstream's own activity API for a single connection: Qoder's daily
-// "Claim 100 Credits" campaigns and CodeBuddy/WorkBuddy's daily check-in.
-// Both upstreams dedupe per reward window, so repeated clicks are reported
-// as "already" instead of double-granting. Body ignored; the account is
-// addressed by path id.
+// handleConnectionCampaignClaim runs one check-then-claim round of the upstream activity
+// API (Qoder daily credits, CodeBuddy/WorkBuddy check-in) by path id; upstreams dedupe
+// per reward window, so repeats report "already" instead of double-granting.
 func (s *Server) handleConnectionCampaignClaim(w http.ResponseWriter, r *http.Request) {
 	conn, err := s.DB.GetConnection(r.PathValue("id"))
 	if err != nil {

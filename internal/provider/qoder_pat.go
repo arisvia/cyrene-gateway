@@ -1,14 +1,8 @@
 package provider
 
-// Qoder PAT (Personal Access Token) support — ported from 9router
-// executors/qoder.js + services/qoderModels.js (9router@9c9dd7b1,
-// @d433c0b2).
-//
-// PATs (pt-...) cannot sign COSY requests directly: they are exchanged for a
-// short-lived job token (jt-...) plus a userId via openapi.qoder.sh, then the
-// job token is used for COSY signing. Job-token traffic must hit api2.qoder.sh
-// — api3 rejects jt- with "Login expired" (403); device tokens (dt-...) stay
-// on api3.
+// Qoder PAT support. PATs (pt-) cannot sign COSY directly: exchange via openapi.qoder.sh
+// for a short-lived job token (jt-) + userId. jt- traffic MUST hit api2.qoder.sh — api3
+// rejects it with 403 "Login expired"; device tokens (dt-) stay on api3.
 
 import (
 	"encoding/json"
@@ -22,8 +16,7 @@ import (
 	"github.com/arisvia/cyrene-gateway/internal/model"
 )
 
-// Qoder PAT/job-token endpoints (9router shared/qoder/constants.js).
-// Vars (not consts) so tests can point them at a mock server.
+// PAT/job-token endpoints; vars so tests can point at a mock server.
 var (
 	QoderJobTokenExchangeURL   = "https://openapi.qoder.sh/api/v1/jobToken/exchange"
 	QoderCnJobTokenExchangeURL = "https://openapi.qoder.com.cn/api/v1/jobToken/exchange"
@@ -42,9 +35,8 @@ const (
 // QoderPATPrefix identifies Personal Access Tokens.
 const QoderPATPrefix = "pt-"
 
-// QoderModelListURL resolves the model list endpoint for a token and provider:
-// For qoder-cn, gateway.qoder.com.cn serves both.
-// For qoder (intl), jt- tokens must use api2.qoder.sh (api3 rejects them with 403 "Login expired").
+// QoderModelListURL: qoder-cn serves both token kinds from gateway.qoder.com.cn; Intl
+// jt- must use api2 (api3 rejects with 403 "Login expired").
 func QoderModelListURL(providerID, authToken string) string {
 	if strings.Contains(providerID, "cn") {
 		return "https://gateway.qoder.com.cn/algo/api/v2/model/list"
@@ -106,10 +98,8 @@ var (
 	qoderPATCache = make(map[string]*qoderPATCacheEntry)
 )
 
-// ResolveQoderCredential converts a qoder token into COSY-signable form:
-//   - PAT (pt-...) → exchanged to a job token (jt-...) + userId, cached until
-//     near-expiry (9router resolveQoderCredentials)
-//   - anything else → passthrough (token as-is, userId from psd)
+// ResolveQoderCredential makes a token COSY-signable: PATs exchange to jt- + userId,
+// cached until near-expiry; anything else passes through with userId from psd.
 func ResolveQoderCredential(token, userID string, client *http.Client) (*QoderResolvedCredential, error) {
 	return ResolveQoderCredentialFor("qoder", token, userID, client)
 }
@@ -177,8 +167,7 @@ func ResolveQoderCredentialFor(providerID, token, userID string, client *http.Cl
 	return &copy, nil
 }
 
-// qoderExchangeJobToken exchanges a PAT for a short-lived job token. This
-// endpoint is plain JSON POST — NOT COSY-signed (9router exchangeJobToken).
+// qoderExchangeJobToken is a plain JSON POST — NOT COSY-signed.
 func qoderExchangeJobToken(providerID, pat string, client *http.Client) (jobToken string, expiresAt time.Time, err error) {
 	exchangeURL := QoderJobTokenExchangeURL
 	if strings.Contains(providerID, "cn") {
@@ -228,15 +217,14 @@ func qoderExchangeJobToken(providerID, pat string, client *http.Client) (jobToke
 			expiresAt = t
 		}
 	} else if n, ok := data.ExpiresIn.(float64); ok && n > 0 {
-		// 9router treats expires_in as milliseconds for this endpoint.
+		// This endpoint returns expires_in in milliseconds.
 		expiresAt = time.Now().Add(time.Duration(n) * time.Millisecond)
 	}
 	return data.Token, expiresAt, nil
 }
 
-// qoderFetchUserID resolves the userId for a job token (needed for COSY
-// signing). Returns "" on any failure — callers fall back to the stored
-// userId (9router fetchUserIdForJobToken).
+// qoderFetchUserID resolves the userId COSY signing needs; "" on failure so callers fall
+// back to the stored one.
 func qoderFetchUserID(providerID, jobToken string, client *http.Client) string {
 	userInfoURL := QoderPATUserInfoURL
 	if strings.Contains(providerID, "cn") {
@@ -275,8 +263,8 @@ func qoderFetchUserID(providerID, jobToken string, client *http.Client) string {
 	return info.UserID2
 }
 
-// InvalidateQoderPATCache clears the cached job token for a PAT (test hook /
-// credential rotation).
+// InvalidateQoderPATCache clears a PAT's cached job token (test hook / credential
+// rotation).
 func InvalidateQoderPATCache(pat string) {
 	qoderPATMu.Lock()
 	delete(qoderPATCache, pat)

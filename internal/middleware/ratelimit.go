@@ -1,9 +1,7 @@
-// Package middleware — inbound per-key rate limiting for /v1/* endpoints.
-//
-// Design: fixed 1-minute window, per API key, setting-driven
-// (settings.APIKeyRPM; 0 = disabled). The limiter runs AFTER APIKeyAuth so
-// only authenticated, valid keys consume slots. Entries expire after the
-// window and the map is opportunistically trimmed, bounding memory.
+// Package middleware — inbound per-key rate limiting for /v1/* endpoints:
+// fixed 1-minute window per API key, driven by settings.APIKeyRPM (0 = disabled).
+// Runs AFTER APIKeyAuth so only authenticated keys consume slots; entries expire
+// after the window and the map is opportunistically trimmed.
 package middleware
 
 import (
@@ -74,9 +72,8 @@ func (rl *RateLimiter) Allow(key string) bool {
 	return rl.AllowWithLimit(key, rl.limit)
 }
 
-// APIKeyRateLimit enforces per-key RPM on /v1/* routes.
-// If the authenticated APIKey has an explicit RPM > 0, it takes precedence.
-// Otherwise it falls back to limitFn(keyStr).
+// APIKeyRateLimit enforces per-key RPM on /v1/* routes: an explicit key RPM > 0
+// takes precedence, otherwise limitFn(keyStr) supplies the limit.
 func APIKeyRateLimit(limitFn func(key string) int) func(http.Handler) http.Handler {
 	rl := NewRateLimiter(0)
 	return func(next http.Handler) http.Handler {

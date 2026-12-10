@@ -6,9 +6,8 @@ interface TopologyGraphProps {
   reducedMotion: boolean
 }
 
-// S 形摆臂辐条：从核心沿径向起手，前 1/3 沿旋转方向偏移 bend，
-// 后 1/3 以 1.3 倍幅度反向回摆——起段含蓄、摆尾开阔，五条线整体仍严格旋转对称。
-// 线身藏在核心卡片与节点卡片之下，可见段恰好是两个卡片的边缘间隙。
+// S 形摆臂辐条：前 1/3 沿旋转方向偏移 bend，后 1/3 以 1.3 倍幅度反向回摆，整体旋转对称。
+// 线身藏在核心与节点卡片之下，可见段恰为两卡片边缘间隙。
 export function TopologyGraph(props: TopologyGraphProps): JSX.Element {
   return (
     <svg
@@ -51,10 +50,8 @@ export function TopologyGraph(props: TopologyGraphProps): JSX.Element {
 
       <For each={props.nodes}>
         {node => {
-          // Pulse cadence follows throughput. Tokens/s spans roughly two orders
-          // of magnitude between providers, so the mapping is logarithmic and
-          // clamped: anything from ~10 to ~1000 tok/s lands between 1.25s and
-          // 0.35s, keeping the motion readable instead of strobing.
+          // Pulse cadence follows throughput on a clamped log scale (~10–1000 tok/s
+          // maps to 1.25s–0.35s) so the motion stays readable instead of strobing.
           const pulseDur = () => {
             const rate = node.tokensPerSec
             if (!rate || rate <= 0) return '0.95s'
@@ -62,31 +59,21 @@ export function TopologyGraph(props: TopologyGraphProps): JSX.Element {
             const secs = Math.max(0.35, Math.min(1.25, 1.55 - scaled * 0.4))
             return `${secs.toFixed(2)}s`
           }
-          // Stagger the trailing pulses by a fraction of the cycle so they stay
-          // evenly spaced at any speed instead of bunching when the rate rises.
+          // Stagger trailing pulses by a fraction of the cycle so spacing holds at any
+          // speed.
           const pulseOffset = (index: number) => {
             const cycle = parseFloat(pulseDur())
             return `${(cycle * 0.32 * index).toFixed(2)}s`
           }
           const len = Math.hypot(node.x, node.y) || 1
           const bend = Math.max(20, Math.round(len * 0.11))
-          // Mirror symmetry instead of a pinwheel. A constant lateral offset
-          // makes every spoke lean the same way, so the ring reads as chiral and
-          // slightly lopsided. Scaling by x/len carries the sign for free: spokes
-          // on the right curve right, their mirror images curve left.
-          //
-          // A pure x/len weight leaves vertical spokes dead straight, which is
-          // exactly where the bend is most visible: the top and bottom spokes are
-          // the longest on screen, so a rigid line next to curved neighbours reads
-          // as a rendering fault. The weight keeps its sign but gains a floor, so
-          // every spoke curves by the same minimum amount.
+          // Mirror symmetry, not a pinwheel: scaling the lateral offset by x/len makes
+          // right-side spokes curve right and their mirrors curve left. The MIN_SWAY
+          // floor keeps near-vertical spokes curved too, so none reads as a rigid line.
           const MIN_SWAY = 0.35
           const raw = node.x / len
-          // Vertical spokes (x == 0) mirror across the horizontal axis:
-          // Top (y < 0) and Bottom (y > 0) must lean in the SAME horizontal
-          // direction so the pair forms a reflection across the X axis rather
-          // than an inverted pinwheel. When x == 0, flipping sway with y gives
-          // both top and bottom the exact same horizontal deflection nx.
+          // Vertical spokes (x == 0): flip sway with y so top and bottom lean the same
+          // horizontal direction — a reflection across the X axis, not a pinwheel.
           const sway = node.x === 0
             ? (node.y < 0 ? MIN_SWAY : -MIN_SWAY)
             : (raw >= 0 ? Math.max(raw, MIN_SWAY) : Math.min(raw, -MIN_SWAY))

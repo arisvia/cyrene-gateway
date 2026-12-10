@@ -1,10 +1,7 @@
 package model
 
-// models.dev catalog backfill (Phase 36 T6): when a provider's own models API
-// omits context_length / max_output metadata, backfill from
-// https://models.dev/api.json (9router capabilities.js uses the same source).
-// The catalog is cached in memory and matched by fuzzy id (exact → lowercase
-// exact → id containment).
+// models.dev catalog backfill for context_length / max_output metadata a provider's own
+// models API omits. Cached in memory; matched exact → lowercase exact → id containment.
 
 import (
 	"encoding/json"
@@ -28,9 +25,8 @@ type ModelsDevEntry struct {
 	Family  string `json:"family"`
 	Context int    `json:"context"`
 	Output  int    `json:"output"`
-	// ReleaseDate is models.dev's "release_date" (YYYY-MM-DD). It is the only
-	// trustworthy publication stamp we have, and it is what backs the OpenAI
-	// `created` field — never synthesized from the fetch time.
+	// ReleaseDate is models.dev's "release_date" (YYYY-MM-DD), the sole source of
+	// the OpenAI `created` field — never synthesized from the fetch time.
 	ReleaseDate string `json:"release_date"`
 }
 
@@ -38,8 +34,8 @@ var (
 	modelsDevMu      sync.RWMutex
 	modelsDevCache   map[string]ModelsDevEntry // key: lowercase model id
 	modelsDevFetched time.Time
-	// modelsDevFetchMu serializes catalog downloads (single-flight); it is never
-	// held while modelsDevMu is read for anything but a snapshot.
+	// modelsDevFetchMu serializes downloads (single-flight); modelsDevMu is only
+	// snapshotted under it.
 	modelsDevFetchMu sync.Mutex
 )
 
@@ -63,18 +59,13 @@ type modelsDevProvider struct {
 // any) or an error.
 func LoadModelsDevCatalog(client *http.Client) (map[string]ModelsDevEntry, time.Time, error) {
 	if client == nil {
-		// Fail closed. model cannot import provider.SafeHTTPClient (provider
-		// imports model), so the only safe choices are "a caller-supplied
-		// SSRF-pinned client" or "no request at all" — never a bare
-		// http.Client, which would silently bypass AGENTS.md rule 3 for any
-		// future caller that forgets to inject one.
+		// Fail closed: model cannot import provider.SafeHTTPClient (import cycle),
+		// so only a caller-supplied SSRF-pinned client may make the request.
 		return nil, time.Time{}, fmt.Errorf("models.dev catalog requires an SSRF-pinned HTTP client")
 	}
 
-	// One download at a time. The TTL test below is otherwise a TOCTOU: N callers
-	// that all observe an expired catalog — a boot with several providers syncing,
-	// or a dashboard polling stale rows — each pull the whole 20 MB file. Queuing
-	// here lets the followers find the leader's result already installed instead.
+	// Single-flight: without this the TTL check below is a TOCTOU and concurrent
+	// callers each download the whole catalog.
 	modelsDevFetchMu.Lock()
 	defer modelsDevFetchMu.Unlock()
 
@@ -109,10 +100,8 @@ func LoadModelsDevCatalog(client *http.Client) (map[string]ModelsDevEntry, time.
 	}
 
 	catalog := make(map[string]ModelsDevEntry, 4096)
-	// Provider order must not decide which duplicate wins: models.dev publishes the
-	// same id under several providers (e.g. gpt-4o under openai and azure-openai)
-	// with different release dates, and ranging the map directly kept a random one
-	// per fetch — so the published `created` changed every refresh.
+	// Sorted provider iteration: duplicate ids (with differing release dates) must
+	// resolve to the same entry on every fetch, never by map order.
 	providerIDs := make([]string, 0, len(providers))
 	for id := range providers {
 		providerIDs = append(providerIDs, id)
@@ -141,9 +130,8 @@ func LoadModelsDevCatalog(client *http.Client) (map[string]ModelsDevEntry, time.
 	modelsDevFetched = fetched
 	modelsDevMu.Unlock()
 
-	// The stamp is returned with the catalog it belongs to: a caller persisting the
-	// pair used to re-read ModelsDevFetchedAt() afterwards and could store this
-	// catalog under a concurrent fetch's time.
+	// Return the stamp with its catalog: re-reading ModelsDevFetchedAt() later could pair
+	// it with a concurrent fetch's time.
 	return catalog, fetched, nil
 }
 
@@ -153,18 +141,15 @@ func modelsDevStale() map[string]ModelsDevEntry {
 	return modelsDevCache
 }
 
-// modelsDevMatch records HOW a catalog hit was obtained, because some consumers
-// may only accept certainty. Containment matching resolves opaque provider ids
-// and human-readable names, but "grok-4" contained in the catalog key
-// "grok-4-fast-reasoning" is a *different model* — its release date would be a
-// fabrication, and its tie against another same-length key used to be decided by
-// Go's randomized map order (probed: 261 vs 39 across 300 lookups).
+// modelsDevMatch records how a catalog hit was obtained: a containment hit can be
+// a different model ("grok-4" inside "grok-4-fast-reasoning"), so consumers that
+// need certainty (release dates, output caps) must reject it.
 type modelsDevMatch int
 
 const (
 	matchNone modelsDevMatch = iota
-	// matchExact: the identifier equals a catalog key, after stripping a provider
-	// prefix or normalising spaces to dashes.
+	// matchExact: identifier equals a catalog key after prefix stripping or space→dash
+	// normalization.
 	matchExact
 	// matchNameExact: the identifier equals one catalog entry's display name.
 	matchNameExact
@@ -199,9 +184,8 @@ func lookupModelsDev(catalog map[string]ModelsDevEntry, modelID string) (ModelsD
 	if e, ok := catalog[lowerDashed]; ok {
 		return e, matchExact
 	}
-	// Fuzzy: model id contains a catalog id, best = longest match (min length 4 to
-	// avoid greedy collisions). Length alone is not a total order, so equal-length
-	// candidates break lexically; iterating a map must never decide the winner.
+	// Fuzzy containment: longest match wins (min 4 chars); equal-length ties break
+	// lexically so map order never decides.
 	best, bestKey := ModelsDevEntry{}, ""
 	for key, e := range catalog {
 		if len(key) < 4 {
@@ -218,12 +202,9 @@ func lookupModelsDev(catalog map[string]ModelsDevEntry, modelID string) (ModelsD
 	if bestKey != "" {
 		return best, matchContains
 	}
-	// Display-name resolution: opaque provider ids (e.g. Qoder's "kmodel_latest")
-	// never match a models.dev key, but the provider's human-readable display name
-	// ("Kimi-K3") is a real model name. When the query itself is a name, match it
-	// against each entry's Name field. Exact normalized-name hits win outright;
-	// otherwise the longest containment (min 4 chars) wins, ties broken by the
-	// catalog key so the result does not depend on map order.
+	// Display-name resolution for opaque ids: exact normalized-name hits win outright;
+	// otherwise longest containment (min 4 chars), ties broken by catalog key, not map
+	// order.
 	nameNorm := lowerDashed
 	bestName, bestNameKey, bestNameLen := ModelsDevEntry{}, "", 0
 	for key, e := range catalog {
@@ -246,11 +227,9 @@ func lookupModelsDev(catalog map[string]ModelsDevEntry, modelID string) (ModelsD
 	return ModelsDevEntry{}, matchNone
 }
 
-// ModelsDevOutputLimit returns the maximum output length models.dev advertises for
-// this model, or 0 when nothing is known. Only exact identifier matches count here:
-// the value is used to cap a request, and a fuzzy hit would silently shorten answers
-// for a model whose real ceiling is higher — a wrong cap is invisible, a rejected
-// request is not.
+// ModelsDevOutputLimit returns the advertised max output, or 0 when unknown. Exact
+// identifier matches only: the value caps requests, and a fuzzy hit could silently cap
+// the wrong model.
 func ModelsDevOutputLimit(providerID, modelID string) int {
 	modelsDevMu.RLock()
 	defer modelsDevMu.RUnlock()
@@ -297,11 +276,8 @@ func LookupModelsDevGlobal(identifiers ...string) *ModelMetadata {
 		if len(identifiers) > 0 && identifiers[0] != "" {
 			primaryID = identifiers[0]
 		}
-		// `created` is the one field a containment match must not supply: the
-		// catalog key that merely contains the query can belong to a different
-		// model ("grok-4" inside "grok-4-fast-reasoning"), and a plausible-looking
-		// release date for the wrong model is indistinguishable downstream. Omit it
-		// and the field disappears; publish it wrongly and it silently lies.
+		// `created` must never come from a containment match: the key may belong to
+		// a different model, and a wrong release date is indistinguishable downstream.
 		var created int64
 		if match != matchContains {
 			created = releaseDateToEpoch(e.ReleaseDate)
@@ -319,10 +295,8 @@ func LookupModelsDevGlobal(identifiers ...string) *ModelMetadata {
 	return nil
 }
 
-// releaseDateToEpoch converts a models.dev "release_date" into the Unix stamp the
-// OpenAI `created` field means. Unknown dates and the catalog's 1970-01-01
-// placeholder both yield 0, which every consumer omits — an absent stamp beats a
-// invented one.
+// releaseDateToEpoch converts "release_date" to the Unix stamp for OpenAI `created`.
+// Unknown dates and the 1970-01-01 placeholder yield 0, which consumers omit.
 func releaseDateToEpoch(date string) int64 {
 	if date == "" {
 		return 0
@@ -340,13 +314,9 @@ func SetModelsDevCatalog(catalog map[string]ModelsDevEntry) {
 	SetModelsDevCatalogAt(catalog, time.Now())
 }
 
-// SetModelsDevCatalogAt installs a catalog together with the instant it was
-// fetched. The stamp has to survive the restart that reads it back:
-// LoadModelsDevCatalog skips the network while the cache is younger than
-// modelsDevCacheTTL, so priming memory from disk with "now" reset the clock on
-// every boot and the catalog was never refreshed from upstream again — an old,
-// dateless catalog (one written before release dates were parsed) reproduced
-// itself indefinitely, which emptied `created` on every installed gateway.
+// SetModelsDevCatalogAt installs a catalog with its original fetch instant.
+// Priming from disk with "now" would reset the TTL on every boot and the catalog
+// would never refresh from upstream again.
 func SetModelsDevCatalogAt(catalog map[string]ModelsDevEntry, fetchedAt time.Time) {
 	modelsDevMu.Lock()
 	modelsDevCache = catalog
@@ -354,8 +324,7 @@ func SetModelsDevCatalogAt(catalog map[string]ModelsDevEntry, fetchedAt time.Tim
 	modelsDevMu.Unlock()
 }
 
-// modelsDevCachePayload is the persisted catalog layout: entries plus the fetch
-// stamp.
+// modelsDevCachePayload is the persisted catalog layout: entries plus fetch stamp.
 type modelsDevCachePayload struct {
 	FetchedAt time.Time                 `json:"fetched_at"`
 	Entries   map[string]ModelsDevEntry `json:"entries"`
@@ -383,31 +352,25 @@ func DecodeModelsDevCache(raw string) (map[string]ModelsDevEntry, time.Time, err
 	return payload.Entries, payload.FetchedAt, nil
 }
 
-// ModelsDevFetchedAt reports when the in-memory catalog was last fetched from
-// upstream. Persistence must store this instant rather than the wall clock, or
-// re-saving a cache that was merely reused would rewrite its age and make it
-// immortal again.
+// ModelsDevFetchedAt reports the last upstream fetch time; persistence must store
+// this instant, not the wall clock, or a reused cache never expires.
 func ModelsDevFetchedAt() time.Time {
 	modelsDevMu.RLock()
 	defer modelsDevMu.RUnlock()
 	return modelsDevFetched
 }
 
-// ModelsDevCatalogExpired reports the condition under which loading the catalog
-// would go to the network: nothing in memory, or a restored/loaded copy whose age
-// already passed the TTL. Callers use it to decide whether warming the catalog is
-// worth a request at all.
+// ModelsDevCatalogExpired reports whether loading would go to the network: nothing
+// cached, or past the TTL.
 func ModelsDevCatalogExpired() bool {
 	modelsDevMu.RLock()
 	defer modelsDevMu.RUnlock()
 	return modelsDevCache == nil || time.Since(modelsDevFetched) >= modelsDevCacheTTL
 }
 
-// GetModelsDevCatalog returns the live in-memory models.dev catalog. The map is
-// shared, not copied — a 20 MB catalog copied on every admin panel read would be
-// absurd — so callers must treat it as read-only. That holds today because
-// writers replace the whole map under modelsDevMu (SetModelsDevCatalog) rather
-// than mutating entries in place; any future in-place edit must copy first.
+// GetModelsDevCatalog returns the live catalog map, shared not copied: treat it as
+// read-only. Writers replace the whole map under modelsDevMu; any future in-place edit
+// must copy first.
 func GetModelsDevCatalog() map[string]ModelsDevEntry {
 	modelsDevMu.RLock()
 	defer modelsDevMu.RUnlock()

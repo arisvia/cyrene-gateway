@@ -17,31 +17,22 @@ type ModelMetadata struct {
 	Capabilities []string `json:"capabilities,omitempty"`
 	Modalities   []string `json:"modalities,omitempty"`
 	Family       string   `json:"family,omitempty"`
-	// APIProvider is the upstream enum stating which API surface serves this model
-	// (Antigravity: API_PROVIDER_GOOGLE_GEMINI, API_PROVIDER_ANTHROPIC_VERTEX,
-	// API_PROVIDER_OPENAI_VERTEX). It is what decides request-shape compatibility —
-	// which vendor's generateContent schema owns the fields we send — instead of
-	// reading a vendor's naming convention off the model id.
+	// APIProvider is the upstream enum for the API surface serving this model
+	// (Antigravity API_PROVIDER_*); it decides request-shape compatibility,
+	// not the model id's naming convention.
 	APIProvider  string `json:"api_provider,omitempty"`
 	FromUpstream bool   `json:"from_upstream,omitempty"`
-	// ThinkingLevel is the reasoning depth upstream advertises for this exact
-	// model id (Antigravity fetchAvailableModels.thinkingLevel enum). Sending it
-	// back overrides the depth the model runs at, so tiers a given deployment
-	// never heard of still route at their advertised level. 0 = not declared.
+	// ThinkingLevel is the reasoning depth upstream advertises for this model id;
+	// sending it back overrides the run depth. 0 = not declared.
 	ThinkingLevel int `json:"thinking_level,omitempty"`
-	// QuotaResetAt is the instant upstream says this model's current quota window
-	// resets (Antigravity fetchAvailableModels.quotaInfo.resetTime). Models whose
-	// window resets at the same instant are drained by the same window, so it is the
-	// only pool evidence a model entry carries. Empty when upstream sends no
-	// quotaInfo for the model.
+	// QuotaResetAt is upstream's quota-window reset instant; models sharing it are
+	// drained by the same window. Empty when upstream sends no quotaInfo.
 	QuotaResetAt string `json:"quota_reset_at,omitempty"`
 }
 
-// LookupCatalog resolves a model id or a human-readable display name against the
-// dynamically synchronized models.dev catalog. There is intentionally no curated
-// static table here: metadata the upstream provider did not send is either matched
-// from models.dev (by id or by display name) or left blank for operators to fill in
-// manually via the model-detail override UI.
+// LookupCatalog resolves a model id or display name against the models.dev catalog.
+// Deliberately no curated static table: unmatched metadata stays blank for the
+// model-detail override UI.
 func LookupCatalog(identifiers ...string) *ModelMetadata {
 	return LookupModelsDevGlobal(identifiers...)
 }

@@ -19,9 +19,8 @@ import (
 	"github.com/arisvia/cyrene-gateway/internal/model"
 )
 
-// defaultProxyTimeout bounds every request issued through GetHTTPClient so the
-// client is never left with an unbounded timeout. Callers override it with the
-// request-scoped timeout immediately after (handler/chat.go getHTTPClient).
+// defaultProxyTimeout bounds every GetHTTPClient request; callers override with the
+// request-scoped timeout right after.
 const defaultProxyTimeout = 2 * time.Minute
 
 // ProxyManager handles outbound proxy rotation for upstream requests.
@@ -33,8 +32,8 @@ type ProxyManager struct {
 	transports map[proxyRoute]*safeTransport
 }
 
-// An empty proxyURL selects the default route, including environment proxies.
-// Private-access policy must never be shared across transport cache entries.
+// Empty proxyURL = default route (incl. env proxies); private-access policy must never be
+// shared across cache entries.
 type proxyRoute struct {
 	proxyURL     string
 	allowPrivate bool
@@ -47,11 +46,9 @@ func NewProxyManager(pools []model.ProxyPool) *ProxyManager {
 	return pm
 }
 
-// UpdatePools refreshes active pools and closes idle connections on routes no
-// longer selectable. In-flight requests are not interrupted. A pool flagged
-// StrictProxy makes the manager refuse silent direct fallback even after that
-// pool is deactivated: the operator's "never go bare" intent survives until the
-// pool row itself is deleted.
+// UpdatePools refreshes pools and closes idle connections on unselectable routes
+// (in-flight requests untouched). A StrictProxy pool refuses silent direct fallback even
+// after deactivation — "never go bare" survives until the row is deleted.
 func (pm *ProxyManager) UpdatePools(pools []model.ProxyPool) {
 	var active []model.ProxyPool
 	strict := false
@@ -88,18 +85,16 @@ func (pm *ProxyManager) HasProxies() bool {
 	return len(pm.pools) > 0
 }
 
-// IsStrict reports whether any pool row (active or not) carries the
-// never-direct intent, so callers can honor the guarantee even when no
-// route is currently selectable.
+// IsStrict reports the never-direct intent from any pool row (active or not), honored
+// even with no selectable route.
 func (pm *ProxyManager) IsStrict() bool {
 	pm.mu.RLock()
 	defer pm.mu.RUnlock()
 	return pm.strict
 }
 
-// strictFailTransport is handed out when a strict proxy pool exists but no
-// proxy route is selectable: every request fails at the transport layer with
-// an explicit refusal instead of silently dialing upstream direct.
+// strictFailTransport fails every request explicitly when a strict pool exists but no
+// route is selectable — never dials direct.
 type strictFailTransport struct{}
 
 func (strictFailTransport) RoundTrip(*http.Request) (*http.Response, error) {
@@ -108,8 +103,7 @@ func (strictFailTransport) RoundTrip(*http.Request) (*http.Response, error) {
 
 func (strictFailTransport) CloseIdleConnections() {}
 
-// NextProxy returns the next proxy URL using round-robin rotation.
-// Returns empty string if no proxies are available.
+// NextProxy round-robins proxy URLs; "" when none are available.
 func (pm *ProxyManager) NextProxy() string {
 	pm.mu.RLock()
 	defer pm.mu.RUnlock()
@@ -125,10 +119,9 @@ func (pm *ProxyManager) nextProxyLocked() string {
 	return pool.Data.ProxyURL
 }
 
-// GetHTTPClient returns an independent client with a bounded, caller-adjustable
-// timeout. Transports are reused within this manager by route and SSRF policy,
-// including the default route when no valid proxy is configured. Target checks
-// remain wrapped around the transport, not just attached to redirect callbacks.
+// GetHTTPClient returns an independent client with a bounded, caller-adjustable timeout;
+// transports are reused by route + SSRF policy, and target checks wrap the transport
+// itself, not just redirect callbacks.
 func (pm *ProxyManager) GetHTTPClient(allowPrivate bool) *http.Client {
 	pm.mu.Lock()
 	defer pm.mu.Unlock()
@@ -160,8 +153,8 @@ func parseProxyRoute(rawURL string) (string, *url.URL) {
 	return parsed.String(), parsed
 }
 
-// proxyEndpoint is used only for the operator-selected proxy, never a target.
-// Its DNS is resolved normally on each new connection, with no cached IP list.
+// proxyEndpoint is only for the operator-selected proxy, never a target; DNS resolves per
+// connection, no cached IPs.
 func proxyEndpoint(u *url.URL) (string, error) {
 	port := u.Port()
 	defaultPort := ""
@@ -207,8 +200,8 @@ func (t *safeTransport) dialProxyTunnel(ctx context.Context, network string, pro
 	if err != nil {
 		return nil, err
 	}
-	// Only this exact configured endpoint bypasses the private-IP policy. A
-	// target is never passed to this dialer, even if NO_PROXY selects direct.
+	// Only this exact configured endpoint bypasses the private-IP policy; targets never
+	// reach this dialer, even via NO_PROXY.
 	dialer := &net.Dialer{Timeout: safeConnectTimeout, KeepAlive: 30 * time.Second}
 	conn, err := dialer.DialContext(ctx, network, endpoint)
 	if err != nil {
@@ -262,9 +255,9 @@ func (t *safeTransport) dialProxyTunnel(ctx context.Context, network string, pro
 	return httpConnect(tunnel, proxy.User, target)
 }
 
-// HTTP upstreams also require CONNECT: an absolute URI would delegate target
-// DNS back to the proxy. CONNECT:80 rejection is an explicit error, not a reason
-// to fall back to unsafe forwarding. Host and TLS SNI stay with net/http.
+// HTTP upstreams also use CONNECT: an absolute URI would delegate target DNS to the
+// proxy. CONNECT:80 rejection is an explicit error, never a fallback to unsafe
+// forwarding; Host and TLS SNI stay with net/http.
 func httpConnect(conn net.Conn, user *url.Userinfo, target string) (net.Conn, error) {
 	req := &http.Request{Method: http.MethodConnect, URL: &url.URL{Opaque: target}, Host: target, Header: make(http.Header)}
 	if user != nil {
@@ -276,8 +269,8 @@ func httpConnect(conn net.Conn, user *url.Userinfo, target string) (net.Conn, er
 	if err := req.Write(conn); err != nil {
 		return nil, fmt.Errorf("write proxy CONNECT: %w", err)
 	}
-	// Bound untrusted response headers. Preserve any bytes read ahead (including
-	// tunnel data) and resume the original connection after the limited reader.
+	// Bound untrusted headers; preserve read-ahead bytes (incl. tunnel data) and resume
+	// the conn after the limited reader.
 	reader := bufio.NewReader(io.LimitReader(conn, 64<<10))
 	resp, err := http.ReadResponse(reader, req)
 	if err != nil {
@@ -296,8 +289,8 @@ type tunnelReaderConn struct {
 
 func (c *tunnelReaderConn) Read(p []byte) (int, error) { return c.reader.Read(p) }
 
-// socks5Connect implements RFC 1928 CONNECT and optional RFC 1929 auth using
-// only IP address types. Even socks5h must not delegate target DNS to the proxy.
+// socks5Connect: RFC 1928 CONNECT + optional RFC 1929 auth, IP address types only — even
+// socks5h must not delegate target DNS.
 func socks5Connect(conn net.Conn, user *url.Userinfo, target string) error {
 	host, port, err := net.SplitHostPort(target)
 	if err != nil {

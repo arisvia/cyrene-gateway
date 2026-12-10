@@ -1,7 +1,5 @@
-// quota_providers.go holds per-provider quota fetchers ported from 9router
-// open-sse/services/usage/ (Phase 31). Endpoints mirror the registry
-// transport.usage blocks; parsing matches the JS handlers field-for-field so
-// the panel renders identically.
+// quota_providers.go holds per-provider quota fetchers; endpoints mirror the registry
+// transport.usage blocks.
 
 package usage
 
@@ -21,7 +19,7 @@ import (
 )
 
 // parseResetTime normalizes a provider reset value (unix seconds/ms, numeric
-// string, or ISO string) to an RFC3339 string. Port of 9router parseResetTime.
+// string, or ISO string) to an RFC3339 string.
 func parseResetTime(v any) string {
 	switch val := v.(type) {
 	case float64:
@@ -52,7 +50,7 @@ func unixToISO(ms float64) string {
 	return time.UnixMilli(int64(ms)).UTC().Format(time.RFC3339)
 }
 
-// num coerces a JSON number/string to float64 (0 fallback). Port of toFiniteNumber.
+// num coerces a JSON number/string to float64 (0 fallback).
 func num(v any) float64 {
 	switch val := v.(type) {
 	case float64:
@@ -92,18 +90,13 @@ func getJSON(ctx context.Context, client *http.Client, url string, headers map[s
 }
 
 // ── DeepSeek ─────────────────────────────────────────────────────────────
-// GET https://api.deepseek.com/user/balance — port of getDeepseekUsage.
+// GET https://api.deepseek.com/user/balance.
 
 const deepseekBalanceURL = "https://api.deepseek.com/user/balance"
 
-// endpoint resolves a fetcher's target URL, honoring the test BaseURL override.
-// When override is set it replaces the scheme+host of the default URL, keeping
-// the path so a mock server can serve the same route.
 // registryOrigin returns the scheme://host the provider registry declares for this
-// provider's chat traffic. Quota, billing and check-in APIs normally live on the same
-// origin as the inference API, so their fetchers add a path instead of repeating a
-// host: a domain or region move then lands once in registry_data.go rather than in
-// every endpoint table in this package.
+// provider's chat traffic. Quota/billing/check-in fetchers derive their host from it
+// and only declare a path, so a domain or region move lands once in registry_data.go.
 func registryOrigin(providerID string) string {
 	info, ok := provider.GetProvider(providerID)
 	if !ok || info.BaseURL == "" {
@@ -117,8 +110,7 @@ func registryOrigin(providerID string) string {
 }
 
 // sameOriginURL resolves an API path against the registry origin for the connection's
-// provider. "" means the provider has no registered host, and the caller reports that
-// rather than guessing an endpoint.
+// provider; "" means no registered host and the caller reports that instead of guessing.
 func sameOriginURL(c QuotaCredentials, path string) string {
 	if origin := registryOrigin(c.Provider); origin != "" {
 		return origin + path
@@ -179,9 +171,8 @@ func fetchDeepseek(ctx context.Context, client *http.Client, c QuotaCredentials)
 		if total > 0 {
 			remainingPct = 100
 		}
-		// The currency code is the upstream identity of a balance_infos entry, so
-		// every balance keeps its own row. "Balance (CNY)" wrapped the same data in a
-		// label this gateway composed.
+		// The currency code is the upstream identity of a balance_infos entry;
+		// every balance keeps its own row.
 		quotas[uniqueQuotaKey(quotas, currency)] = Quota{
 			Used:                0,
 			Total:               total,
@@ -202,10 +193,8 @@ func fetchDeepseek(ctx context.Context, client *http.Client, c QuotaCredentials)
 }
 
 // ── GLM ──────────────────────────────────────────────────────────────────
-// Region-aware quota endpoint — port of getGlmUsage (misc.js). The host comes from
-// the registry entry for the connection's provider (api.z.ai for GLM Coding Intl,
-// open.bigmodel.cn for the CN product); only the path, a different API surface, is
-// declared here.
+// Region-aware quota endpoint: the host comes from the registry entry for the
+// connection's provider (Intl vs CN); only the path is declared here.
 
 const glmQuotaPath = "/api/monitor/usage/quota/limit"
 
@@ -241,10 +230,8 @@ func fetchGLM(ctx context.Context, client *http.Client, c QuotaCredentials) Quot
 		if remaining < 0 {
 			remaining = 0
 		}
-		// One row per limit the account actually has. Keying every TOKENS_LIMIT as
-		// "session" collapsed them into whichever entry came last, so a plan with a
-		// rolling window plus a weekly one reported a single, arbitrary bucket. The
-		// bucket's own upstream name wins; otherwise the limit type with an index.
+		// One row per limit: a shared key would collapse rolling and weekly windows
+		// into one bucket. The upstream name wins; otherwise limit type plus index.
 		key := strings.ToLower(strings.TrimSpace(fmt.Sprint(lm["name"])))
 		if key == "" || key == "<nil>" {
 			key = strings.ToLower(strings.TrimSpace(fmt.Sprint(lm["type"])))
@@ -267,11 +254,9 @@ func fetchGLM(ctx context.Context, client *http.Client, c QuotaCredentials) Quot
 }
 
 // ── MiniMax ──────────────────────────────────────────────────────────────
-// Plan-counter endpoints, tried in order with fallback — port of getMiniMaxUsage.
-// The coding-plan API on the same origin the registry declares for inference is
-// derived, so it follows that provider's host automatically; the www.* hosts are
-// where MiniMax actually serves the older token-plan API, a different origin from its
-// API host, so they stay spelled out.
+// Plan-counter endpoints, tried in order with fallback. The coding-plan API is
+// derived from the registry origin; the www.* hosts serve the older token-plan API
+// on a different origin, so they stay spelled out.
 const (
 	minimaxTokenPlanPath  = "/v1/token_plan/remains"
 	minimaxCodingPlanPath = "/v1/api/openplatform/coding_plan/remains"
@@ -279,8 +264,7 @@ const (
 
 func minimaxPlanURLs(c QuotaCredentials) []string {
 	if c.Provider == "minimax-cn" {
-		// CN reports the coding plan from its console host, not api.minimaxi.com. The
-		// old table listed this same URL twice, which only re-asked a failing route.
+		// CN reports the coding plan from its console host, not api.minimaxi.com.
 		return []string{"https://www.minimaxi.com" + minimaxCodingPlanPath}
 	}
 	urls := []string{"https://www.minimax.io" + minimaxTokenPlanPath}
@@ -338,9 +322,9 @@ func fetchMiniMax(ctx context.Context, client *http.Client, c QuotaCredentials) 
 			if !ok || !minimaxHasQuota(model) {
 				continue
 			}
-			// Window tokens are the upstream counter families (current_interval_* /
-			// current_weekly_*). Upstream never states how long the interval runs, so
-			// the rows stopped asserting "(5h)"/"(7d)" as fact.
+			// Interval/weekly come from the current_interval_* / current_weekly_* counter
+			// families; upstream never states the interval length, so rows don't assert
+			// one.
 			name := minimaxModelName(model, i)
 			minimaxAddQuota(quotas, name+" (interval)", model, capturedAt, countMeansRemaining, false)
 			minimaxAddQuota(quotas, name+" (weekly)", model, capturedAt, countMeansRemaining, true)
@@ -369,8 +353,7 @@ func minimaxHasQuota(m map[string]any) bool {
 }
 
 // minimaxModelName keeps upstream's model_name verbatim, including the "MiniMax-M*"
-// wildcard the coding plan uses for the whole series. Rewriting it to "M-series" put
-// our wording on a row that carried no upstream name at all.
+// wildcard the coding plan uses for the whole series.
 func minimaxModelName(m map[string]any, i int) string {
 	raw := strings.TrimSpace(fmt.Sprint(orKey(m, "model_name", "modelName")))
 	if raw == "" || raw == "<nil>" {

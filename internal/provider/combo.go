@@ -89,14 +89,9 @@ func (cm *ComboManager) GetModelLatency(modelStr string) float64 {
 	return 500.0 // neutral optimistic default for untried models
 }
 
-// GetRotatedModels returns the model list rotated according to strategy.
-// For "fallback", models are returned as-is.
-// For "round-robin", models are rotated based on sticky limit.
-// GetRotatedModels returns the model list ordered according to the chosen strategy:
-// - "fallback": preserved in original order.
-// - "round-robin": rotated based on sticky limit.
-// - "cost-first": sorted by costFunc ascending (cheapest first).
-// - "latency-first": sorted by observed latency ascending (fastest first).
+// GetRotatedModels orders models per strategy: fallback keeps original order, round-robin
+// rotates by sticky limit, cost-first sorts by costFn ascending, latency-first by
+// observed latency ascending.
 func (cm *ComboManager) GetRotatedModels(models []string, comboName string, strategy ComboStrategy, stickyLimit int, costFn ...func(string) float64) []string {
 	if len(models) <= 1 {
 		return models

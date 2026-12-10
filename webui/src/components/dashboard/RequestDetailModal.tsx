@@ -35,12 +35,8 @@ export const RequestDetailModal: Component<RequestDetailModalProps> = props => {
 
   const detail = () => fullDetail() || props.item
 
-  // Output throughput. Uses completion tokens only: prompt tokens are billed
-  // before generation starts, so counting them would inflate the rate on
-  // prefill-heavy requests and flatten the difference between models.
-  // Prompt-side cache hit. Providers report cached tokens only when they hit;
-  // zero means either a miss or a provider that does not report at all, so the
-  // rate is shown only when the field is present.
+  // Prompt-side cache hit: zero cached tokens means a miss or a provider that
+  // never reports, so the rate shows only when the field is present.
   const cacheHitRate = () => {
     const cached = detail()?.cachedTokens ?? 0
     const prompt = detail()?.promptTokens ?? 0
@@ -48,6 +44,8 @@ export const RequestDetailModal: Component<RequestDetailModalProps> = props => {
     return (cached / prompt) * 100
   }
 
+  // Output throughput counts completion tokens only; prompt tokens are billed
+  // before generation and would inflate the rate on prefill-heavy requests.
   const tokensPerSec = () => {
     const out = detail()?.completionTokens ?? 0
     const ms = detail()?.latencyMs ?? 0
@@ -55,10 +53,8 @@ export const RequestDetailModal: Component<RequestDetailModalProps> = props => {
     return out / (ms / 1000)
   }
 
-  // A row persisted before the basis split carries no priceBasis at all. Its
-  // cost is a zero because nothing was measured, not because the request was
-  // free, so it has to render as unknown rather than falling through to a bare
-  // "$0.0000" — the exact confusion the split was added to remove.
+  // Rows persisted before the basis split carry no priceBasis: their zero cost
+  // means unmeasured, not free, so render as unknown rather than "$0.0000".
   const priceBasis = () => detail()?.priceBasis ?? 'unknown'
   // 清洗并提取对话内容（过滤冗长思考过程 <thinking> ... </thinking>）
   const cleanPayload = () => {

@@ -1,7 +1,5 @@
-// qoder.go fetches Qoder quota usage — port of 9router
-// services/usage/misc.js getQoderUsage + the PAT resolution in usage.js
-// (9router@d433c0b2): PAT (pt-...) connections are exchanged for a job token
-// before the quota endpoint accepts them.
+// qoder.go fetches Qoder quota usage: PAT (pt-...) connections are exchanged for a job
+// token before the quota endpoint accepts them.
 
 package usage
 
@@ -184,8 +182,8 @@ func fetchQoder(ctx context.Context, client *http.Client, c QuotaCredentials) Qu
 		}
 	}
 
-	// 3. Fallback: If all extracted buckets are empty but userQuota was returned,
-	// retain userQuota with 0 balance so the UI reflects 0 credits rather than an error.
+	// 3. Fallback: if all extracted buckets are empty but userQuota was returned, retain
+	//    userQuota with 0 balance so the UI reflects 0 credits rather than an error.
 	if len(quotas) == 0 && userQuota != nil {
 		unit, _ := userQuota["unit"].(string)
 		if unit == "" {

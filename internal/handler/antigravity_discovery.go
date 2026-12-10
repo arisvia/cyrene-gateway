@@ -117,7 +117,7 @@ func (s *Server) fetchAntigravityCatalog(ctx context.Context, client *http.Clien
 		client = s.getHTTPClient(15 * time.Second)
 	}
 
-	// 1. Try /v1internal:models on daily sandbox (9router PROVIDER_MODELS_CONFIG.antigravity)
+	// 1. Try /v1internal:models on daily sandbox
 	modelsEndpoint := "https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:models"
 	reqM, errM := http.NewRequestWithContext(ctx, "POST", modelsEndpoint, bytes.NewReader([]byte("{}")))
 	if errM == nil {

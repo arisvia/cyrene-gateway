@@ -27,12 +27,9 @@ const (
 	maxPanelFileSize = 5 * 1024 * 1024  // 5MB per extracted file
 )
 
-// DashboardHandler serves the panel with a four-tier fallback:
-//  1. Local directory (-dashboard flag) — file server for dev (vite dist or dev output)
-//  2. Downloaded panel from -panel-url:
-//     a. dist.zip → extracted to version-scoped cache directory
-//     b. single HTML panel → cached as file
-//  3. Embedded webui/dist (Vue 3 + Vite build output)
+// DashboardHandler serves the panel with tiered fallback: local dir (-dashboard) →
+// downloaded -panel-url (dist.zip extracted version-scoped, or single HTML cached) →
+// embedded webui/dist.
 type DashboardHandler struct {
 	cfg      *config.Config
 	embedded fs.FS
@@ -90,8 +87,8 @@ func (d *DashboardHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	d.serveEmbedded(w, r, path)
 }
 
-// serveFromDir serves a static file from dir, falling back to dir/index.html (SPA).
-// Returns false if the directory is unusable.
+// serveFromDir serves a static file with SPA index.html fallback; false if the directory
+// is unusable.
 func (d *DashboardHandler) serveFromDir(w http.ResponseWriter, r *http.Request, dir, path string) bool {
 	return serveDashboardFS(w, r, os.DirFS(dir), path)
 }
@@ -272,12 +269,8 @@ func dashboardEncodingQuality(value string) int {
 	return q
 }
 
-// TryDownload fetches the panel from PanelURL and caches it locally.
-// Supports two formats:
-//   - *.zip → extracted to a version-scoped directory (third-party panel distribution)
-//   - anything else → treated as single HTML file
-//
-// Called at startup; non-fatal on failure.
+// TryDownload fetches PanelURL at startup (non-fatal on failure): *.zip extracts to a
+// version-scoped directory, anything else is cached as single HTML.
 func (d *DashboardHandler) TryDownload() {
 	if d.cfg.PanelURL == "" {
 		return
@@ -441,8 +434,7 @@ func (d *DashboardHandler) extractPanel(data []byte) error {
 	return nil
 }
 
-// cachePath is version-scoped: a binary upgrade invalidates the old cache
-// so users always get the panel matching their binary version.
+// cachePath is version-scoped so a binary upgrade invalidates the old panel cache.
 func (d *DashboardHandler) cachePath() string {
 	return filepath.Join(d.cfg.DataDir, fmt.Sprintf("panel_cache_%s.html", Version()))
 }

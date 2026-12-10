@@ -8,11 +8,9 @@ import (
 	"time"
 )
 
-// ResponsesToOpenAIRequest converts an OpenAI Responses API (/v1/responses) JSON payload
-// into an OpenAI Chat Completions (/v1/chat/completions) JSON payload.
-// It supports both input modes:
-// Mode 1: simple string input ("input": "Hello world")
-// Mode 2: conversation items array ("input": [{"role": "user", "content": "..."}])
+// ResponsesToOpenAIRequest converts an OpenAI Responses API (/v1/responses) payload into
+// a Chat Completions (/v1/chat/completions) payload. Input may be a plain string or an
+// array of conversation items.
 func ResponsesToOpenAIRequest(responsesBody map[string]any) (map[string]any, error) {
 	result := make(map[string]any)
 
@@ -152,9 +150,9 @@ func ResponsesToOpenAIRequest(responsesBody map[string]any) (map[string]any, err
 						})
 						continue
 					}
-					// 2. Tool call item in Responses API (function_call)
-					// Merge consecutive function_call items into the preceding assistant message
-					// so parallel tool calls stay in a single assistant turn.
+					// 2. Tool call item (function_call): merge consecutive items into the
+					//    preceding assistant message so parallel tool calls stay in a
+					//    single assistant turn.
 					if iType == "function_call" || (itemMap["name"] != nil && itemMap["call_id"] != nil && itemMap["arguments"] != nil) {
 						callID, _ := itemMap["call_id"].(string)
 						name, _ := itemMap["name"].(string)
@@ -853,8 +851,7 @@ func (t *ResponsesSSEToOpenAITranslator) TranslateChunk(data []byte) ([]byte, bo
 		outputIdx, _ := event["output_index"].(float64)
 		tcIdx, ok := t.toolIdxByOutput[int(outputIdx)]
 		if !ok {
-			// Fallback: if we never saw output_item.added for this index,
-			// assign the next available tool call index
+			// No output_item.added seen for this index: assign the next tool call index.
 			tcIdx = t.toolCallIndex
 			if t.toolIdxByOutput == nil {
 				t.toolIdxByOutput = make(map[int]int)

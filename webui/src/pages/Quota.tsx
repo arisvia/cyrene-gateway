@@ -26,11 +26,9 @@ interface ConnQuota {
   message?: string
 }
 
-// Quota rows carry upstream's own wording; these three are the only buckets whose
-// upstream identity is a bare payload field name with no display text attached, so
-// they get a translated word here. Anything else renders upstream's name, or the
-// identifier itself when upstream has none — inventing labels for pools we guessed
-// at is what made the panel disagree with the vendor's own console.
+// Quota rows carry upstream's own wording; only these three buckets have a bare
+// payload field name with no display text, so they get a translated word here.
+// Everything else renders upstream's name or identifier — never invented labels.
 const BUCKET_FALLBACK_LABELS: Record<string, I18nKey | undefined> = {
   userQuota: 'quota.bucketUser',
   orgResourcePackage: 'quota.bucketOrg',
@@ -167,7 +165,7 @@ const Quota: Component = () => {
     return Array.from(set)
   })
 
-  // 单条额度行（紧凑 2 行设计：第 1 行为状态圆点 + 指标名称 + 余量/总量 + 百分比，第 2 行为平滑细进度条 + 倒计时）
+  // 单条额度行：状态圆点 + 名称 + 余量/总量 + 百分比，第二行进度条 + 倒计时
   const QuotaItem = (props: {
     name: string
     quota: QuotaBucket
@@ -226,9 +224,8 @@ const Quota: Component = () => {
             <Show
               when={props.quota.total > 0}
               fallback={
-                // A bucket that only ever has a fraction (Antigravity windows) keeps
-                // total/used at zero: an em dash beats rendering "0 / 0", and the bar
-                // plus the percentage on the right carry the row.
+                // Percent-only buckets (Antigravity windows) keep total/used at zero:
+                // em dash instead of "0 / 0"; the bar and percentage carry the row.
                 <span class="text-muted/60" title={t('quota.percentOnlyTitle')}>—</span>
               }
             >

@@ -1,15 +1,11 @@
 package provider
 
-// registry_data.go holds the curated chat-provider registry.
-// Originally generated from 9router open-sse/providers/registry/; pruned to
-// the curated KEEP set in Phase 36 (registry IDs stay stable — no DB/alias
-// migration; display names are vendor-official). Media providers
-// (internal/media) are a separate registry and were out of scope.
+// Curated chat-provider registry; IDs stay stable (no DB/alias migration) and names are
+// vendor-official. Media providers live in internal/media.
 
-// CLI / IDE client fingerprints: registry_data.go keeps static *Floor / *Default
-// values inside init() so package initialization never spawns goroutines; the
-// live release resolution and env pins live in cli_version.go, and each
-// provider's AuthHook stamps the current value on every outbound request.
+// Static *Floor/*Default fingerprints live here so init() never spawns goroutines; live
+// release resolution and env pins are in cli_version.go, and each provider's AuthHook
+// stamps the current value per request.
 
 // claudeCodeHeaders provides default headers for Anthropic-compatible providers supporting thinking beta
 var claudeCodeHeaders = map[string]string{
@@ -99,8 +95,7 @@ func init() {
 
 		BaseURL: "https://api.anthropic.com/v1/messages",
 		APIType: "anthropic", AuthType: "oauth",
-		// Phase 36 T4: dual-auth (OAuth preferred, API key fallback —
-		// same selection pattern as xai/kimi).
+		// Dual-auth, OAuth preferred with API-key fallback (same pattern as xai/kimi).
 		Category: "oauth", AuthModes: []string{"oauth", "api-key"}, Priority: 10,
 		Color:        "#D97757",
 		Website:      "https://claude.ai",
@@ -161,11 +156,9 @@ func init() {
 			"x-requested-with":    "XMLHttpRequest",
 			"x-codebuddy-request": "1",
 		},
-		// The model catalog (/v3/config) is only populated under the CLI
-		// identity; the IDE identity returns just productFeatures with an
-		// empty model list. The official IDE client reads its model dropdown
-		// the same way — CLI for the catalog, IDE for chat — so this is not
-		// the relayed-client signal (that is a chat-fingerprint mismatch).
+		// /v3/config is populated only under the CLI identity (IDE returns empty models);
+		// the official IDE client does the same — CLI for catalog, IDE for chat — so this
+		// is not a relayed-client fingerprint mismatch.
 		ModelsHeaders: map[string]string{
 			"User-Agent":          "CLI/" + CodebuddyVersionFloor + " CodeBuddy/" + CodebuddyVersionFloor,
 			"X-Product":           "SaaS",
@@ -189,8 +182,8 @@ func init() {
 		Website:  "https://cline.bot",
 		Icon:     "smart_toy",
 		TextIcon: "CL",
-		// Cline's gateway wraps non-stream bodies in {"success":true,"data":{...}};
-		// the non-stream reader already unwraps that envelope.
+		// Cline wraps non-stream bodies in {"success":true,"data":{...}}; the non-stream
+		// reader unwraps it.
 		AuthorizeURL: "https://api.cline.bot/api/v1/auth/authorize",
 		TokenURL:     "https://api.cline.bot/api/v1/auth/token",
 		AuthHooks:    []string{"clineHeaders"},
@@ -212,8 +205,8 @@ func init() {
 		Website:  "https://kilocode.ai",
 		Icon:     "code",
 		TextIcon: "KC",
-		// Non-RFC device flow: POST /codes returns {code,verificationUrl}, then
-		// GET /codes/{code} answers 202 pending / 410 expired / 200 {status,token}.
+		// Non-RFC device flow: POST /codes -> {code,verificationUrl}; GET /codes/{code}
+		// -> 202 pending / 410 expired / 200 {status,token}.
 		DeviceCodeURL: "https://api.kilo.ai/api/device-auth/codes",
 		TokenURL:      "https://api.kilo.ai/api/device-auth/codes",
 		AuthHooks:     []string{"kilocodeOrg"},
@@ -312,8 +305,7 @@ func init() {
 		Icon:      "code",
 		TextIcon:  "GL",
 		APIKeyURL: "https://open.bigmodel.cn/usercenter/apikeys",
-		// 9router glm.js transport: claude /coding endpoint, ?beta=true suffix,
-		// x-api-key raw auth + CLAUDE_API_HEADERS.
+		// claude /coding endpoint, ?beta=true, x-api-key raw + CLAUDE_API_HEADERS.
 		URLSuffix:  "?beta=true",
 		Headers:    claudeCodeHeaders,
 		AuthHeader: "x-api-key",
@@ -368,12 +360,11 @@ func init() {
 		DeviceCodeURL: "https://auth.kimi.com/api/oauth/device_authorization",
 		TokenURL:      "https://auth.kimi.com/api/oauth/token",
 		ClientID:      "17e5f671-d194-4dfb-9706-5516cb48c098",
-		// 9router#2881: platform API keys (platform.kimi.ai) use the general
-		// Moonshot OpenAI-compatible endpoint, not the /coding/ Anthropic one.
+		// Platform API keys use the general Moonshot OpenAI endpoint, not the /coding/
+		// Anthropic one.
 		ApiKeyBaseURL: "https://api.moonshot.cn/v1",
 		ApiKeyAPIType: "openai",
-		// Primary (OAuth) transport: claude /coding endpoint, x-api-key raw auth
-		// + X-Msh-* fingerprint headers (9router kimi.js transport block).
+		// OAuth transport: claude /coding endpoint, x-api-key raw + X-Msh-* fingerprint.
 		URLSuffix:  "?beta=true",
 		Headers:    claudeCodeHeaders,
 		AuthHeader: "x-api-key",
@@ -403,8 +394,8 @@ func init() {
 		Icon:      "search",
 		TextIcon:  "PX",
 		APIKeyURL: "https://www.perplexity.ai/settings/api",
-		// Sonar's catalog is not exposed over /models; keep the two documented
-		// engines rather than a derive that would 404.
+		// Sonar has no /models catalog; keep the documented engines rather than a derive
+		// that would 404.
 		Models: []ModelRef{
 			{ID: "sonar-pro", Name: "Sonar Pro"},
 			{ID: "sonar", Name: "Sonar"},
@@ -421,8 +412,8 @@ func init() {
 		Icon:      "hub",
 		TextIcon:  "CO",
 		APIKeyURL: "https://dashboard.cohere.com/api-keys",
-		// Native /v1/models is Cohere-shaped; /compatibility/v1 mirrors it in
-		// the OpenAI envelope the rest of this gateway parses.
+		// /compatibility/v1 mirrors Cohere's native catalog in the OpenAI envelope this
+		// gateway parses.
 		ModelsURL:  "https://api.cohere.ai/compatibility/v1/models",
 		ModelsAuth: "bearer",
 	}
@@ -475,9 +466,8 @@ func init() {
 		TextIcon:  "XM",
 		APIKeyURL: "https://platform.xiaomimimo.com/#/console/api-keys",
 	}
-	// Token Plan keys (tp-/ttp-) are minted per region and only work on that
-	// region's host: token-plan-cn is the CN subscription endpoint, distinct
-	// from the pay-as-you-go sk- host above.
+	// Token Plan keys (tp-/ttp-) are region-locked: token-plan-cn is the CN subscription
+	// host, distinct from the pay-as-you-go sk- host.
 	Registry["xiaomi-cn"] = ProviderInfo{
 		ID: "xiaomi-cn", Name: "Xiaomi MiMo (CN)",
 
@@ -506,8 +496,7 @@ func init() {
 		// CN mirror of the OpenAI-compatible catalog (see minimax above).
 		ModelsURL:  "https://api.minimaxi.com/v1/models",
 		ModelsAuth: "bearer",
-		// 9router minimax-cn.js transport: claude endpoint, ?beta=true,
-		// x-api-key raw auth + CLAUDE_API_HEADERS.
+		// claude endpoint, ?beta=true, x-api-key raw + CLAUDE_API_HEADERS.
 		URLSuffix:  "?beta=true",
 		Headers:    claudeCodeHeaders,
 		AuthHeader: "x-api-key",
@@ -525,12 +514,11 @@ func init() {
 		Icon:      "memory",
 		TextIcon:  "MM",
 		APIKeyURL: "https://platform.minimaxi.com/user-center/basic-information/interface-key",
-		// The anthropic /v1/messages base has no catalog; MiniMax exposes
-		// /v1/models on the OpenAI-compatible host.
+		// The anthropic /v1/messages base has no catalog; /v1/models lives on the
+		// OpenAI-compatible host.
 		ModelsURL:  "https://api.minimax.io/v1/models",
 		ModelsAuth: "bearer",
-		// 9router minimax.js transport: claude endpoint, ?beta=true,
-		// x-api-key raw auth + CLAUDE_API_HEADERS.
+		// claude endpoint, ?beta=true, x-api-key raw + CLAUDE_API_HEADERS.
 		URLSuffix:  "?beta=true",
 		Headers:    claudeCodeHeaders,
 		AuthHeader: "x-api-key",
@@ -639,11 +627,9 @@ func init() {
 
 		BaseURL: "https://gateway.qoder.com.cn/algo/api/v2/service/pro/sse/agent_chat_generation",
 		APIType: "openai", AuthType: "oauth",
-		// Priority 20, one tier above qoder (30): both serve the same qmodel_*
-		// catalogue, and the CN deployment has spare capacity while the Intl
-		// account spends minutes per request in upstream queue (10605). Bare model
-		// names resolve in registry order (provider.RegistryOrder), so this tier is
-		// what answers them; naming qoder/... explicitly still goes to Intl.
+		// Priority 20 beats qoder (30): same qmodel_* catalogue, but CN has spare
+		// capacity while Intl queues minutes per request (10605). Bare names resolve in
+		// RegistryOrder, so CN answers them; explicit qoder/... still goes Intl.
 		Category: "oauth", AuthModes: []string{"oauth", "api-key"}, Priority: 20,
 		Brand: "Qoder", Region: "cn",
 		Color:         "#EC4899",
@@ -679,8 +665,8 @@ func init() {
 		Icon:      "cloud",
 		TextIcon:  "VX",
 		APIKeyURL: "https://console.cloud.google.com/apis/credentials",
-		// Vertex's catalog is project+location scoped, so there is no single
-		// public /models URL; keep a curated list instead of a dead derive.
+		// Vertex's catalog is project+location scoped — no public /models URL; curated
+		// list instead of a dead derive.
 		Models: []ModelRef{
 			{ID: "gemini-3.1-pro-preview", Name: "Gemini 3.1 Pro Preview"},
 			{ID: "gemini-3.1-flash-lite-preview", Name: "Gemini 3.1 Flash Lite Preview"},

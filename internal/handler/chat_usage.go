@@ -15,13 +15,9 @@ import (
 	"github.com/arisvia/cyrene-gateway/internal/usage"
 )
 
-// modelDisplayName returns the human-readable name a provider's catalog labels a
-// model id with, or "" when the catalog has no entry for it.
-//
-// This is what makes an opaque upstream id priceable: Qoder routes under
-// "qmodel_latest" and labels it "Qwen4-Max", which is a real models.dev entry.
-// The catalog read is served from the KV memory cache, so it costs no query on
-// the request path.
+// modelDisplayName returns the catalog label for a model id ("" if absent), which makes
+// opaque upstream ids priceable (Qoder "qmodel_latest" → "Qwen4-Max"); served from the KV
+// memory cache, no request-path query.
 func (s *Server) modelDisplayName(providerID, modelID string) string {
 	if s == nil || providerID == "" || modelID == "" {
 		return ""
@@ -91,35 +87,22 @@ func (s *Server) recordUsage(uc *usageContext, u usage.Usage) {
 		Status:           statusStr,
 	}
 	meta := map[string]any{}
-	// Price the request from the models.dev rate card. Only token counts the
-	// upstream actually reported are billable: the len/4 fallback above is a
-	// display estimate, and pricing it would put a fabricated number in the one
-	// column operators reconcile against a provider invoice.
-	//
-	// priceBasis is what the panel needs to tell three very different zeroes
-	// apart: a real charge, a model no catalog covers, and a subscription
-	// channel where the computed figure is a list-price equivalent rather than
-	// money anyone spent.
+	// Price only upstream-reported tokens from the models.dev rate card — pricing the
+	// len/4 display estimate would fabricate invoice-reconciled numbers; priceBasis
+	// distinguishes real charge / uncovered model / subscription list-price equivalent.
 	priceBasis := "unknown"
 	priceSource, priceProvider := "", ""
-	// priceVia and priceDisplayName are what let the panel explain an unexpected
-	// vendor: a row priced through a display name resolves to a rate card the
-	// channel does not itself publish, so the request detail has to say so.
+	// priceVia/priceDisplayName let the panel explain a vendor the channel does not
+	// itself publish (rows priced via display name).
 	priceVia, priceDisplayName := "", ""
 	if usageKnown {
 		price, ok := model.LookupPrice(uc.Provider, uc.Model)
 		priceVia = "id"
 		if !ok && !model.ChannelKnownToCatalog(uc.Provider) {
-			// An opaque upstream id ("qmodel_latest") means nothing to models.dev,
-			// but the provider's catalog labels it with the real model name
-			// ("Qwen4-Max"), which is a genuine entry. Without this, every Qoder
-			// request prices as unknown.
-			//
-			// Only for a channel models.dev has never heard of. A channel it knows
-			// is expected to answer for its own models and only its own, so a model
-			// it does not publish is a routing mistake: rescuing that from a global
-			// name index gave openai's "claude-opus-5" a confident anthropic price,
-			// which is exactly the fabricated number this module refuses to write.
+			// Resolve opaque ids via the provider catalog's display name, but only for
+			// channels models.dev has never heard of — rescuing a known channel's
+			// unpublished model from the global name index gave openai's "claude-opus-5"
+			// a fabricated anthropic price.
 			if name := s.modelDisplayName(uc.Provider, uc.Model); name != "" {
 				if byName, nameOK := model.LookupPriceByDisplayName(name); nameOK {
 					price, ok, priceVia = byName, true, "display_name"
@@ -145,14 +128,10 @@ func (s *Server) recordUsage(uc *usageContext, u usage.Usage) {
 				if res.Tier != nil {
 					meta["price_tier_size"] = res.Tier.Size
 				}
-				// A subscription connection bills a flat fee, so this figure is
-				// what the same tokens would have cost at the vendor's list price.
-				// It is useful for comparing channels and useless as a spend
-				// figure, so the row has to say which it is.
-				//
-				// The connection's own auth mode decides, not the channel's
-				// default: an api-key on kimi or xai is metered, and an OAuth
-				// connection on openai is the ChatGPT subscription.
+				// Subscription connections bill flat, so the figure is a list-price
+				// equivalent, not spend; the connection's own auth mode decides, not the
+				// channel default (api-key on kimi/xai is metered, OAuth on openai is
+				// subscription).
 				if provider.IsSubscriptionConnection(uc.Provider, uc.AuthType) {
 					priceBasis = "subscription_equivalent"
 				} else {
@@ -171,9 +150,8 @@ func (s *Server) recordUsage(uc *usageContext, u usage.Usage) {
 	if u.CacheWriteTokens > 0 {
 		meta["cache_write_tokens"] = u.CacheWriteTokens
 	}
-	// Key identity rides in meta, not in the apiKey column: the column holds the
-	// secret and is the grouping key for existing rows, so overwriting it would
-	// split history. The id is stable, the name is a label that may be edited.
+	// Key identity rides in meta, not the apiKey column: that column is the grouping key
+	// for existing rows and overwriting it would split history.
 	if uc.APIKeyID != "" {
 		meta["key_id"] = uc.APIKeyID
 	}
@@ -221,8 +199,8 @@ func (s *Server) recordUsage(uc *usageContext, u usage.Usage) {
 		"latencyMs":        latencyMs,
 		"endpoint":         uc.Endpoint,
 		"usageKnown":       usageKnown,
-		// Tells the panel which kind of number `cost` is: a real charge, a
-		// list-price equivalent on a subscription channel, or nothing.
+		// priceBasis tells the panel whether cost is a real charge, a subscription
+		// list-price equivalent, or nothing.
 		"priceBasis":    priceBasis,
 		"priceSource":   priceSource,
 		"priceProvider": priceProvider,
@@ -240,9 +218,8 @@ func (s *Server) recordUsage(uc *usageContext, u usage.Usage) {
 	if uc.ClientVersion != "" {
 		rdData["clientVersion"] = uc.ClientVersion
 	}
-	// Keep the raw UA when parsing yielded nothing usable, so the row can still
-	// be explained. Stored only in that case: it is caller-controlled text and
-	// the parsed identity already covers every normal row.
+	// Store the raw UA only when parsing yielded nothing usable (caller-controlled text;
+	// the parsed identity covers normal rows).
 	if (uc.Client == clientIDOther || uc.Client == clientIDUnknown) && uc.RawUA != "" {
 		rdData["clientRaw"] = uc.RawUA
 	}
@@ -254,8 +231,8 @@ func (s *Server) recordUsage(uc *usageContext, u usage.Usage) {
 	}
 	if u.CachedTokens > 0 {
 		rdData["cachedTokens"] = u.CachedTokens
-		// Hit rate is prompt-side: the share of supplied context that the
-		// provider served from its cache instead of re-reading.
+		// Hit rate is prompt-side: the share of supplied context served from the
+		// provider's cache.
 		if promptTokens > 0 {
 			rdData["cacheHitRate"] = float64(u.CachedTokens) / float64(promptTokens)
 		}
@@ -298,11 +275,9 @@ func (s *Server) recordUsage(uc *usageContext, u usage.Usage) {
 	}
 }
 
-// recordReadFailure accounts for a turn whose upstream body could not be read.
-// The upstream request is bound to the client context, so a mid-read failure is
-// usually the client hanging up (499), not an upstream fault (502). Either way
-// the upstream may already have generated and billed tokens, so the row must
-// land — with whatever usage was captured, or the prompt/response estimate.
+// recordReadFailure books unreadable-body turns (usually client hangup → 499, since the
+// upstream request is bound to the client context) — the row must land because tokens may
+// already be billed.
 func (s *Server) recordReadFailure(r *http.Request, uc *usageContext, u usage.Usage) {
 	if uc == nil {
 		return
@@ -326,17 +301,15 @@ func (s *Server) accountRoutingStrategy() string {
 	return settings.AccountRoutingStrategy
 }
 
-// selectAvailableConnection picks the best connection using priority, cooldown,
-// model locks, quota, and the configured multi-account scheduling strategy
-// (session affinity for warm KV caches vs balanced round-robin quota spread).
+// selectAvailableConnection picks by priority, cooldown, model locks, quota and the
+// configured strategy (session affinity for warm KV caches vs round-robin quota spread).
 func (s *Server) selectAvailableConnection(conns []model.ProviderConnection, modelName string, excludeIDs map[string]bool, sessionKey string) *model.ProviderConnection {
 	return provider.SelectCredentialByStrategy(conns, modelName, excludeIDs, s.quotaChecker(), sessionKey, s.accountRoutingStrategy())
 }
 
-// requestSessionKey resolves the affinity key for a request. Layered priority:
-// an explicit client hint or gateway header wins, then a session-semantic agent
-// header (allowlisted, token-validated), and only if the client carries no id
-// at all does the tenant-scoped content fingerprint pin the conversation.
+// requestSessionKey resolves the affinity key by priority: explicit client/gateway
+// header, then allowlisted token-validated agent headers, then the tenant-scoped content
+// fingerprint.
 func requestSessionKey(r *http.Request, rawBody []byte) string {
 	if v := r.Header.Get("X-Cyrene-Session-ID"); v != "" {
 		return provider.BoundSessionKey(v)
@@ -348,8 +321,8 @@ func requestSessionKey(r *http.Request, rawBody []byte) string {
 	return resolveSessionKey(r, m)
 }
 
-// resolveSessionKey is requestSessionKey for an already parsed request body
-// (Anthropic or OpenAI shape).
+// resolveSessionKey is requestSessionKey for an already parsed body (Anthropic or OpenAI
+// shape).
 func resolveSessionKey(r *http.Request, bodyMap map[string]any) string {
 	if v := r.Header.Get("X-Cyrene-Session-ID"); v != "" {
 		return provider.BoundSessionKey(v)
@@ -363,9 +336,8 @@ func resolveSessionKey(r *http.Request, bodyMap map[string]any) string {
 	return provider.SessionKeyFromContentFallback(bodyMap, sessionScope(r))
 }
 
-// sessionScope isolates content fingerprints per tenant: the authenticating
-// API key id, or the client address (port stripped — agents reconnect from new
-// ephemeral ports, which must not re-key their own conversations) in open mode.
+// sessionScope isolates fingerprints per tenant: API key id, or port-stripped client IP
+// in open mode (ephemeral reconnect ports must not re-key conversations).
 func sessionScope(r *http.Request) string {
 	if keyObj := auth.APIKeyFromContext(r.Context()); keyObj != nil {
 		return "k:" + keyObj.ID

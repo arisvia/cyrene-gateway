@@ -34,16 +34,14 @@ type ConnectionData struct {
 	ProviderSpecificData map[string]any `json:"providerSpecificData,omitempty"`
 }
 
-// ProviderString reads a string entry from a providerSpecificData map, tolerating
-// a nil map and a wrong-typed value — the two checks every hand-written
-// assertion had to repeat.
+// ProviderString reads a string entry, tolerating a nil map and wrong-typed values.
 func ProviderString(psd map[string]any, key string) string {
 	s, _ := psd[key].(string)
 	return s
 }
 
-// PutProviderString writes a string entry, creating the map on first use, and
-// returns it so callers holding the map by value can reassign.
+// PutProviderString writes a string entry, creating the map on first use; returns it for
+// reassignment.
 func PutProviderString(psd map[string]any, key, value string) map[string]any {
 	if psd == nil {
 		psd = make(map[string]any)
@@ -52,8 +50,8 @@ func PutProviderString(psd map[string]any, key, value string) map[string]any {
 	return psd
 }
 
-// Str reads a string entry from ProviderSpecificData, tolerating the nil map and
-// the absent/wrong-typed cases that every hand-written assertion had to repeat.
+// Str reads a string entry from ProviderSpecificData, tolerating nil receiver, nil map
+// and wrong types.
 func (d *ConnectionData) Str(key string) string {
 	if d == nil {
 		return ""
@@ -104,23 +102,17 @@ type APIKey struct {
 	AllowedModels []string  `json:"allowedModels,omitempty"`
 	CreatedAt     time.Time `json:"createdAt"`
 	RPM           int       `json:"rpm,omitempty"`
-	// DailyTokenBudget / MonthlyTokenBudget cap the prompt+completion tokens a
-	// key may consume per UTC day / calendar month. 0 = unlimited. Enforced
-	// before dispatch from the aggregated usage history (best-effort: concurrent
-	// requests may overshoot slightly, the same trade-off the RPM window makes).
+	// DailyTokenBudget / MonthlyTokenBudget cap prompt+completion tokens per UTC day /
+	// calendar month; 0 = unlimited. Best-effort pre-dispatch check: concurrent
+	// requests may overshoot slightly, like the RPM window.
 	DailyTokenBudget   int  `json:"dailyTokenBudget,omitempty"`
 	MonthlyTokenBudget int  `json:"monthlyTokenBudget,omitempty"`
 	IsActive           bool `json:"isActive"`
 }
 
-// IsModelAllowed matches a client's model string against the key's allowlist. The
-// comparisons are case-insensitive throughout, because routing resolves model ids
-// case-insensitively and a key must not be refused a model it can reach. A pattern
-// without a slash is provider-agnostic by operator intent: "gpt-4o" means that model
-// id under any connected provider — which is exactly what the key can already call by
-// sending the bare name, since the router attributes it in registry order. Matching
-// such a pattern only against a bare string used to hide every qualified entry the
-// same key could serve, so /v1/models and /v1/chat/completions disagreed.
+// IsModelAllowed matches a model string against the key's allowlist, case-insensitively.
+// A pattern without a slash is provider-agnostic by operator intent: it matches the
+// bare id and the model part of any qualified id.
 func (k *APIKey) IsModelAllowed(model string) bool {
 	if k == nil || len(k.AllowedModels) == 0 {
 		return true

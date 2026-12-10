@@ -127,9 +127,9 @@ const LogsPage: Component = () => {
   let disposed = false
   onMount(async () => {
     document.addEventListener('visibilitychange', onVisible)
-    // Subscribe before loading history: any line emitted between the history read
-    // and the stream opening used to be lost entirely. Buffered lines are merged
-    // in below and de-duplicated by timestamp+message.
+    // Subscribe before loading history: lines emitted between the history read and the
+    // stream opening would otherwise be lost. Buffered lines are merged below and
+    // de-duplicated by timestamp+message.
     es = new EventSource('/api/system/logs/stream', { withCredentials: true })
     es.onopen = () => {
       setConnected(true)

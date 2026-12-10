@@ -29,10 +29,9 @@ func (s *Server) tryRefreshToken(conn *model.ProviderConnection) bool {
 		})
 	}
 	result, err := refresh()
-	// A pre-send failure (transport blip, zero-byte/5xx answer) is not a verdict
-	// on the credential: retry once before falling back to the stale token, so a
-	// momentary auth-server hiccup does not surface as a 401 that parks the
-	// account (CLIProxyAPI pre-send refresh recovery parity).
+	// A pre-send failure (transport blip, zero-byte/5xx answer) is not a verdict on the
+	// credential: retry once before falling back to the stale token, so a momentary
+	// auth-server hiccup does not surface as a 401 that parks the account.
 	if err != nil && provider.IsTransientRefreshError(err) {
 		slog.Warn("Token refresh transiently failed, retrying once", slog.String("provider", conn.Provider), "error", err)
 		result, err = refresh()

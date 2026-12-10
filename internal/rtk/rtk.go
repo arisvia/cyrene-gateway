@@ -35,11 +35,9 @@ func IsValidRTKLevel(level string) bool {
 	}
 }
 
-// CompressMessages compresses tool_result content in-place within an OpenAI,
-// Anthropic, or Gemini shaped request body. Level controls truncation behavior:
-// RTKLossless cleans without truncating; RTKBalanced uses relaxed limits;
-// RTKAggressive (default) keeps the existing turn-aware slimming limits.
-// Failing outputs in the latest active turn are never touched. Returns bytes saved or 0.
+// CompressMessages compresses tool_result content in-place in an OpenAI, Anthropic,
+// Gemini or Responses shaped body, per the RTK level. Latest-turn failures and
+// read-tool views are never touched. Returns bytes saved or 0.
 func CompressMessages(body map[string]any, enabled bool, level ...string) int {
 	if !enabled || body == nil {
 		return 0
@@ -62,9 +60,8 @@ func CompressMessages(body map[string]any, enabled bool, level ...string) int {
 				}
 			}
 		}
-		// Tool names are not on the result; they live on the assistant turn that
-		// requested it, keyed by call id. Resolve them up front so a read-tool
-		// result can be recognised by name.
+		// Tool names live on the requesting assistant turn, keyed by call id;
+		// resolve them up front to recognise read-tool results.
 		readCallIDs := collectReadToolCallIDs(msgs)
 
 		for i, m := range msgs {
@@ -77,8 +74,7 @@ func CompressMessages(body map[string]any, enabled bool, level ...string) int {
 			// OpenAI tool message: {role:"tool", content:"string"} or content parts
 			role, _ := msg["role"].(string)
 			if role == "tool" {
-				// A file view must stay byte-identical or a later Edit cannot
-				// match it. Never compress, at any level.
+				// File views stay byte-identical for later Edits; never compress.
 				if id, _ := msg["tool_call_id"].(string); id != "" && readCallIDs[id] {
 					continue
 				}
@@ -125,16 +121,12 @@ func CompressMessages(body map[string]any, enabled bool, level ...string) int {
 				if blockType != "tool_result" {
 					continue
 				}
-				// Preserve active errors in the latest turn so agent can debug;
-				// historical errors can be safely compressed.
+				// Latest-turn errors stay intact for debugging; historical ones compress.
 				if isError, _ := b["is_error"].(bool); isError && !isHistorical {
 					continue
 				}
-				// Same exemption as the OpenAI shape, keyed by tool_use_id, with a
-				// name fallback: a client that trimmed history, or a proxy that
-				// dropped the assistant turn, leaves a tool_result whose id matches
-				// nothing. Compressing it then reintroduces the Edit mismatch this
-				// exemption exists to prevent.
+				// Same exemption keyed by tool_use_id, with a name fallback: trimmed
+				// history can leave an id that matches no assistant turn.
 				if id, _ := b["tool_use_id"].(string); id != "" && readCallIDs[id] {
 					continue
 				}
@@ -165,8 +157,8 @@ func CompressMessages(body map[string]any, enabled bool, level ...string) int {
 	}
 
 	// Gemini format: body["contents"] -> parts -> functionResponse -> response -> content
-	// Accept the typed slices the antigravity envelope carries in memory, not
-	// just JSON-decoded []any (geminiParts parity).
+	// geminiParts also accepts the typed slices the antigravity envelope carries in
+	// memory.
 	if contents, ok := geminiParts(body["contents"]); ok {
 		lastModelIdx := -1
 		for i, c := range contents {
@@ -201,10 +193,8 @@ func CompressMessages(body map[string]any, enabled bool, level ...string) int {
 				if !ok {
 					continue
 				}
-				// Gemini pairs a response with its call by name, not id, so the
-				// functionResponse's own name is the only handle available. Some
-				// envelopes nest it under response instead; check both so neither
-				// shape loses the exemption.
+				// Gemini pairs by name, not id; some envelopes nest it under
+				// response, so check both locations.
 				if name, _ := fnResp["name"].(string); isReadToolName(name) {
 					continue
 				}
@@ -244,8 +234,7 @@ func CompressMessages(body map[string]any, enabled bool, level ...string) int {
 				}
 			}
 		}
-		// Responses carries the name on the function_call item itself, keyed by
-		// call_id, so the same id-set approach works here.
+		// Responses carries name + call_id on the function_call item itself.
 		readCallIDs := collectReadCallIDsFromInput(input)
 
 		for i, raw := range input {
@@ -296,13 +285,9 @@ var (
 	multiNLRegex = regexp.MustCompile(`\n{3,}`)
 )
 
-// collectReadToolCallIDs returns the set of call ids whose tool is a file view.
-//
-// Both OpenAI and Anthropic put the tool name on the assistant turn that issued
-// the call and identify the result by id only, so the two have to be joined
-// before a result can be classified. A result whose id is missing from the map
-// is treated as an ordinary tool result: exempting on a guess would silently
-// disable compression for every unknown tool.
+// collectReadToolCallIDs returns call ids whose tool is a file view, joining the
+// assistant turn's tool name to the result's id. An id missing from the map is
+// treated as an ordinary result — never exempt on a guess.
 func collectReadToolCallIDs(msgs []any) map[string]bool {
 	out := make(map[string]bool)
 	for _, m := range msgs {
@@ -404,9 +389,8 @@ func hasErrorKeywords(str string) bool {
 	if strings.HasPrefix(lower, "error:") {
 		return true
 	}
-	// Bias toward preserving: a false positive only skips compression of one
-	// active-turn output, while a miss drops the middle of a live failure that
-	// the agent still needs (panic traces, nonzero exits, toolchain fatals).
+	// Bias toward preserving: a false positive only skips one compression; a miss
+	// truncates a live failure the agent still needs.
 	for _, kw := range []string{
 		"traceback (most recent call last)",
 		"exception:", "command failed", "command not found",
@@ -427,9 +411,8 @@ func hasErrorKeywords(str string) bool {
 //  2. Collapses redundant consecutive blank lines (\n{3,} -> \n\n).
 //  3. Compacts formatted JSON objects or arrays into dense minified JSON.
 func cleanAndCompactText(text string) string {
-	// 0. Normalize OSC / carriage-return redraws / trailing blanks. A progress
-	// bar redraws one line many times; without this the discarded frames survive
-	// as separate lines that cost tokens and describe nothing.
+	// 0. Normalize OSC / carriage-return redraws / trailing blanks (keep final
+	//    frames only).
 	text = normalizeControlChars(text)
 
 	// 1. Strip ANSI escape sequences if present
@@ -472,21 +455,15 @@ func compressText(text string, isHistorical bool, level string) string {
 	if n < minCompressSize {
 		return text
 	}
-	// Test-runner output is filtered structurally before any truncation: a
-	// failing run's assertion detail is usually in the middle of the output, so
-	// head/tail truncation is exactly the wrong tool for it. The filter keeps
-	// every failure byte and drops passing-test noise.
-	//
-	// The size check is deliberately not `len(filtered) < n`: a short failure
-	// stream can rewrite to more bytes than the raw NDJSON once the synthesized
-	// "FAIL pkg" / "--- FAIL: test" headers are added, and rejecting that would
-	// hand the text to head/tail truncation — losing the very failure detail the
-	// filter exists to protect.
+	// Test output is filtered structurally before any truncation: failure detail
+	// sits mid-stream, where head/tail truncation would cut it. Deliberately no
+	// `len(filtered) < n` check: synthesized headers can grow a short failure
+	// stream, and rejecting it would hand the text to head/tail truncation.
 	if filtered, ok := filterTestOutput(text); ok {
 		return filtered
 	}
 
-	// Phase 1: Lossless pre-compression (ANSI strip, newline collapse, JSON compact)
+	// 1. Lossless pre-compression (ANSI strip, newline collapse, JSON compact)
 	cleaned := cleanAndCompactText(text)
 	if len(cleaned) < n {
 		text = cleaned
@@ -538,7 +515,7 @@ func compressText(text string, isHistorical bool, level string) string {
 		return text
 	}
 
-	// Phase 2: Smart line-based truncation if exceeding line threshold
+	// 2. Line-based truncation when over the line threshold
 	if len(lines) > safeLineThreshold {
 		if len(lines) > headLines+tailLines {
 			head := lines[:headLines]
@@ -561,7 +538,7 @@ func compressText(text string, isHistorical bool, level string) string {
 		}
 	}
 
-	// Phase 3: Fallback character truncation for massive outputs with few/no newlines
+	// 3. Character truncation for massive outputs with few/no newlines
 	if n > maxCharThreshold {
 		head := safeSliceHead(text, headChars)
 		tail := safeSliceTail(text, tailChars)

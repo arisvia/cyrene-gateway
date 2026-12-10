@@ -21,9 +21,9 @@ var (
 
 const safeConnectTimeout = 10 * time.Second
 
-// ValidateUpstreamURL validates a user-provided BaseURL or PanelURL against SSRF risks.
-// Configuration may name an offline private service; actual requests always resolve
-// and pin their destination, even when private access is enabled.
+// ValidateUpstreamURL checks a user BaseURL/PanelURL for SSRF risk; config may name an
+// offline private service, but actual requests always resolve and pin their destination
+// even with private access enabled.
 func ValidateUpstreamURL(rawURL string, allowPrivate bool) (*url.URL, error) {
 	u, err := url.Parse(rawURL)
 	if err != nil {
@@ -68,8 +68,8 @@ func targetHostname(u *url.URL, allowPrivate bool) (string, error) {
 	return host, nil
 }
 
-// resolveTarget is the sole target lookup for a request. Every returned IP must
-// satisfy policy; neither a direct dial nor a proxy may resolve the name again.
+// resolveTarget is the sole target lookup: every returned IP must satisfy policy; neither
+// direct dial nor proxy may re-resolve.
 func resolveTarget(ctx context.Context, u *url.URL, allowPrivate bool) ([]net.IPAddr, error) {
 	host, err := targetHostname(u, allowPrivate)
 	if err != nil {
@@ -114,8 +114,8 @@ func isBlockedIP(ip net.IP) bool {
 	return false
 }
 
-// SafeDialerControl blocks private destinations at the socket boundary. There
-// are no shared proxy-IP exemptions, including on a NO_PROXY direct route.
+// SafeDialerControl blocks private destinations at the socket boundary; no proxy-IP
+// exemptions, even on NO_PROXY direct routes.
 func SafeDialerControl(allowPrivate bool) func(network, address string, c syscall.RawConn) error {
 	return func(network, address string, c syscall.RawConn) error {
 		if allowPrivate {
@@ -148,10 +148,9 @@ type safeDialPlan struct {
 	proxy          *url.URL
 }
 
-// Each wrapper owns its transports. Environment proxy selection happens per
-// request, with distinct pools for actual proxy routes and direct connections.
-// The underlying Transport sees the original URL (Host/SNI), but Proxy is nil:
-// its DialContext establishes an IP-bound tunnel rather than a forward request.
+// Each wrapper owns its transports; env proxy selection is per request with distinct
+// pools per route. The inner Transport sees the original URL (Host/SNI) but Proxy is nil:
+// DialContext builds an IP-bound tunnel, not a forward request.
 type safeTransport struct {
 	transport    *http.Transport
 	allowPrivate bool
@@ -282,15 +281,12 @@ func newSafeTransport(allowPrivate bool, proxyURL *url.URL) *safeTransport {
 		allowPrivate: allowPrivate, proxy: proxy, routes: make(map[string]*http.Transport),
 		transport: &http.Transport{
 			ForceAttemptHTTP2: true, MaxIdleConns: 100,
-			// Restrict the offered key-share groups: the default PQ hybrid
-			// ClientHello is reset by some middleboxes, which surfaces as a
-			// flaky upstream instead of a network policy. See tls.go.
+			// Restrict key-share groups: middleboxes reset the default PQ-hybrid
+			// ClientHello (see tls.go).
 			TLSClientConfig: tlsClientConfig(),
-			// Cloudflare, Google's frontends and the NIM gateways in front of most
-			// coding APIs idle-close inside a minute and often without a close_notify,
-			// so a socket kept longer than that comes back poisoned and the next write
-			// dies with ECONNRESET/EOF. Stay under the shortest common window rather
-			// than leaning on the replay path.
+			// Frontends idle-close within a minute, often without close_notify;
+			// longer-lived sockets come back poisoned (ECONNRESET/EOF on next write).
+			// Stay under the shortest common window instead of leaning on replay.
 			IdleConnTimeout: 30 * time.Second, TLSHandshakeTimeout: safeConnectTimeout,
 			ResponseHeaderTimeout: 3 * time.Minute,
 			ExpectContinueTimeout: time.Second,
@@ -300,10 +296,9 @@ func newSafeTransport(allowPrivate bool, proxyURL *url.URL) *safeTransport {
 	return t
 }
 
-// SafeHTTPClient returns a fresh client and transport with IP-bound target
-// validation. HTTP_PROXY / HTTPS_PROXY and NO_PROXY follow net/http semantics;
-// local proxy endpoints are permitted, never private targets unless opted in.
-// Redirects pass through the same safety wrapper and standard redirect limit.
+// SafeHTTPClient returns a fresh client with IP-bound target validation; env proxy vars
+// follow net/http semantics, local proxy endpoints allowed but never private targets
+// unless opted in; redirects reuse the same safety wrapper.
 func SafeHTTPClient(timeout time.Duration, allowPrivate bool) *http.Client {
 	return &http.Client{Transport: newSafeTransport(allowPrivate, nil), Timeout: timeout}
 }

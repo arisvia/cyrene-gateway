@@ -137,11 +137,11 @@ func isLoopbackOrigin(originHeader string) bool {
 	return isLoopbackHost(u.Host)
 }
 
-// isAllowedManagementOrigin reports whether an Origin header is permitted to access /api/* management endpoints.
-// Permitted if:
-// 1. originHeader is empty (same-origin simple request or non-browser client)
-// 2. originHeader is loopback (localhost, 127.0.0.1) for local development or dev tools
-// 3. origin matches the current request's Host or X-Forwarded-Host (legitimate same-origin/reverse-proxy request)
+// isAllowedManagementOrigin reports whether an Origin may access /api/* management
+// endpoints:
+//  1. empty origin (same-origin simple request or non-browser client);
+//  2. loopback origin (local development / dev tools);
+//  3. origin matching the request's Host or X-Forwarded-Host (same-origin/reverse-proxy).
 func isAllowedManagementOrigin(originHeader string, r *http.Request) bool {
 	if originHeader == "" {
 		return true

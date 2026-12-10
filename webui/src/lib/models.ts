@@ -35,11 +35,9 @@ export function reloadModels(): Promise<GatewayModel[]> {
 }
 
 /**
- * Build the model ID → friendly display name dictionary (missing names fall
- * back to the raw id). The catalog lists `provider/model` full names while
- * usage rows record the bare id, so each full entry is mirrored onto its
- * bare key; a bare key claimed by two providers with different names is
- * dropped so it falls back to the raw id instead of mislabeling.
+ * Build model ID → display name map (missing names fall back to the raw id).
+ * Full `provider/model` entries are mirrored onto bare keys; a bare key claimed
+ * by two providers with different names is dropped rather than mislabeled.
  */
 export function buildModelDisplayNameMap(list: GatewayModel[]): Record<string, string> {
   const map: Record<string, string> = {}
@@ -72,9 +70,8 @@ export async function fetchModelDisplayNameMap(): Promise<Record<string, string>
 }
 
 /**
- * 解析展示名称：优先 `provider/model` 全名精确命中（歧义裸 ID 靠行内
- * provider 定名），其次裸键/原键镜像，缺失时回退原始 ID；空输入返回空
- * 字符串，由调用方自行兜底。
+ * 解析展示名称：优先 `provider/model` 全名精确命中（歧义裸 ID 靠行内 provider 定名），
+ * 其次裸键/原键镜像，缺失回退原始 ID；空输入返回空字符串。
  */
 export function resolveModelDisplayName(
   map: Record<string, string> | undefined,

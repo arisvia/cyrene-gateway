@@ -16,9 +16,8 @@ import (
 	"github.com/arisvia/cyrene-gateway/internal/provider"
 )
 
-// handleTestBatch tests multiple provider connections in parallel.
-// POST /api/providers/test-batch
-// Body: { "ids": ["id1", "id2", ...] }  (empty = test all active)
+// handleTestBatch tests connections in parallel: POST /api/providers/test-batch, body {
+// "ids": [...] } (empty = all active).
 func (s *Server) handleTestBatch(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		IDs []string `json:"ids"`
@@ -126,17 +125,11 @@ type testResult struct {
 	OK        bool
 }
 
-// probeModel names a model this connection can actually serve, read from the
-// provider's synced catalog and the connection's own custom models. The connectivity
-// probe used to hard-name one vendor model per API shape, so an upstream retiring
-// that id (or a plan that never had it) made the panel report a healthy credential as
-// broken — the failure was our stale name, not the account. "" means nothing is known
-// yet and the caller keeps its built-in default.
-//
-// Image, TTS and embedding entries are skipped because the probe sends chat contents,
-// and reasoning models are avoided when a plain chat model is available: the probe
-// budget is a few tokens, which a thinking model can spend entirely on reasoning and
-// answer with an empty completion.
+// probeModel picks a model this connection really serves (synced catalog + custom models;
+// "" = unknown, keep the built-in default) instead of a hard-named id that upstream
+// retirement would misreport as a broken credential; skips image/TTS/embedding entries
+// (probe sends chat contents) and prefers plain chat models because a few-token budget
+// can vanish entirely into reasoning.
 func (s *Server) probeModel(conn *model.ProviderConnection) string {
 	if s.DB == nil || conn == nil {
 		return ""
@@ -200,9 +193,8 @@ func (s *Server) testConnection(r *http.Request, conn *model.ProviderConnection,
 		projID, err := DiscoverAntigravityProject(r.Context(), client, conn.Data.AccessToken)
 		latency := time.Since(start)
 		if err != nil {
-			// Without this persist a recovered account keeps showing its old failure
-			// in the panel forever: this branch returns before the status block at
-			// the end of the function.
+			// Persist here because this branch returns before the final status block;
+			// otherwise a recovered account shows its old failure forever.
 			conn.Data.TestStatus = "error"
 			conn.Data.LastError = err.Error()
 			if conn.ID != "" {
@@ -216,9 +208,9 @@ func (s *Server) testConnection(r *http.Request, conn *model.ProviderConnection,
 				return testResult{OK: false, Latency: latency.String(), LatencyMS: latency.Milliseconds(), Error: "failed to persist project discovery"}
 			}
 		}
-		// Generation-surface probe: loadCodeAssist can return 200 while
-		// generateContent is TOS-blocked (surface-scoped enforcement). A minimal
-		// request proves the account can actually serve inference.
+		// Generation-surface probe: loadCodeAssist can return 200 while generateContent
+		// is TOS-blocked (surface-scoped enforcement), so prove inference with a minimal
+		// request.
 		genModel := s.probeModel(conn)
 		if genModel == "" {
 			genModel = "gemini-3-flash"
@@ -271,8 +263,8 @@ func (s *Server) testConnection(r *http.Request, conn *model.ProviderConnection,
 			return testResult{OK: false, Latency: latency.String(), LatencyMS: latency.Milliseconds(), Code: genResp.StatusCode, Error: errMsg}
 		}
 		latency = time.Since(start)
-		// Mirror the 2xx path below: a successful probe proves the credential is
-		// live, so clear the account's error state and any parked model locks.
+		// Mirror the 2xx path: a live probe clears the account's error state and parked
+		// model locks.
 		provider.ResetAccountState(conn)
 		lockPatch := provider.ModelLockRemovalPatch(conn.Data.ProviderSpecificData)
 		provider.ClearModelLocks(conn)
@@ -298,8 +290,8 @@ func (s *Server) testConnection(r *http.Request, conn *model.ProviderConnection,
 
 	s.tryRefreshToken(conn)
 
-	// Phase 30: resolve the provider transport and use it for both URL building
-	// and auth injection so connection tests exercise the real upstream path.
+	// Resolve the provider transport for both URL building and auth injection so tests
+	// exercise the real upstream path.
 	transport := provider.ResolveTransport(providerInfo, baseURL, effectiveAPIType, conn)
 	creds := provider.Credentials{
 		APIKey:               conn.Data.APIKey,
@@ -337,11 +329,10 @@ func (s *Server) testConnection(r *http.Request, conn *model.ProviderConnection,
 		})
 	default:
 		if provider.IsQoder(conn.Provider) {
-			// Both credential shapes probe the COSY-signed model list, mirroring
-			// the chat path: the OAuth device token (dt-...) passes through with
-			// the stored userId; a PAT (pt-...) is exchanged for a job token and
-			// userId. The registry base URL is the SSE chat endpoint — deriving a
-			// probe URL from it always 404s.
+			// Probe the COSY-signed model list like the chat path (dt-... passes through
+			// with stored userId, pt-... exchanges for job token + userId); the registry
+			// base URL is the SSE chat endpoint and a probe URL derived from it always
+			// 404s.
 			rawToken := conn.Data.AccessToken
 			if rawToken == "" {
 				rawToken = creds.APIKey
@@ -374,9 +365,9 @@ func (s *Server) testConnection(r *http.Request, conn *model.ProviderConnection,
 				"messages":   []any{map[string]any{"role": "user", "content": "Hi"}},
 			})
 		} else if conn.Provider == "codebuddy" && providerInfo.ModelsURL != "" {
-			// CodeBuddy (Intl) has no /models on its chat base; probe the
-			// authenticated account catalog (/v3/config) that model sync uses.
-			// A user base-URL override wins, derived like handleRefreshModels.
+			// CodeBuddy Intl has no /models on its chat base: probe the account catalog
+			// (/v3/config) model sync uses; a user base-URL override wins, derived like
+			// handleRefreshModels.
 			targetURL = providerInfo.ModelsURL
 			if conn.Data.BaseURL != "" {
 				targetURL = provider.BuildModelsURL(baseURL)

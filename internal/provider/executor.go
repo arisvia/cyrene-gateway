@@ -40,15 +40,14 @@ type ExecutionRequest struct {
 	Stream     bool
 	HasTools   bool
 	SaveTokens bool
-	// LoopGuardEnabled mirrors db.Settings.LoopGuardEnabled; the executor has no
-	// settings access, so the caller resolves the switch once per request.
+	// LoopGuardEnabled mirrors db.Settings.LoopGuardEnabled; resolved by the caller since
+	// the executor has no settings access.
 	LoopGuardEnabled bool
 	AutoPromptCache  bool
 }
 
-// ApplyLoopGuard composes the repetition hint and the termination contract into a
-// prepared upstream body of any supported shape. Detection lives in loopguard; the
-// rewriting is shared with the token-saver injections through rtk.
+// ApplyLoopGuard injects loopguard's repetition hint and termination contract; rewriting
+// is shared with token-saver via rtk.
 func ApplyLoopGuard(body map[string]any, rawBody []byte, format string, hasTools bool) {
 	msgs := extractLoopGuardMessages(rawBody)
 	if len(msgs) > 0 {
@@ -246,17 +245,16 @@ func PrepareUpstreamRequest(
 		sanitizeStrictOpenAIThinking(bodyMap)
 	}
 	ClampMaxTokens(modelInfo.Provider, modelInfo.Model, bodyMap)
-	// The sanitizers above may replace the system message, so the guard text is
-	// composed after them and reaches the upstream in the surviving shape.
+	// Composed after the sanitizers so guard text lands in the surviving system-message
+	// shape.
 	if req.LoopGuardEnabled {
 		ApplyLoopGuard(bodyMap, req.RawBody, "openai", req.HasTools)
 	}
 	if applyTokenSaverFn != nil {
 		applyTokenSaverFn(bodyMap, "openai")
 	}
-	// Both steps above append to the instruction slot the sanitizer just
-	// measured, so CodeBuddy CN's length catch-all is re-asserted here or the
-	// gate is only ever applied to the pre-injection text.
+	// Guard/token-saver appends grow the slot the sanitizer measured, so re-assert the CN
+	// length gate here.
 	enforceCodebuddyCNLength(modelInfo.Provider, bodyMap)
 	translated, err := translator.TranslateRequest(targetFormat, modelInfo.Model, bodyMap, upstreamStream)
 	if err != nil {
@@ -366,76 +364,49 @@ func ExecuteAttempt(
 	}
 }
 
-// agentSystemPromptRegex enumerates the third-party coding-agent identities Tencent's
-// WAF rejects with 400 code 11128. The alternatives are deliberately NOT ours to
-// narrow: this pattern mirrors upstream 9router's AGENT_PATTERN
-// (open-sse/executors/codebuddy-intl.js) byte-for-byte, and that project tunes it
-// against live rejections we cannot see. Dropping a broad alternative such as
-// `orchestration capabilities` or `<Role>` would forward text upstream still
-// refuses and cost accounts.
-//
-// The only deviation is whitespace tolerance: upstream writes single spaces as
-// literals, so "You are\nClaude Code" and "You are  Claude Code" slip past it —
-// and `messageContentText` joins typed blocks with "\n", which manufactures
-// exactly that form from a two-block identity header. Every `\s` here is one
-// space widened to whitespace; nothing else was added or removed. The `.+` spans
-// stay line-bound on purpose (no (?s)): a greedy cross-line span would delete
-// whole paragraphs of the caller's prompt.
+// agentSystemPromptRegex mirrors upstream's AGENT_PATTERN byte-for-byte — do NOT narrow
+// it: upstream tunes it against live WAF rejections (400 code 11128) we cannot see. Sole
+// deviation: each literal space widened to \s because messageContentText joins typed
+// blocks with "\n"; spans stay line-bound (no (?s)) so a greedy cross-line match cannot
+// delete whole paragraphs of the caller's prompt.
 var agentSystemPromptRegex = regexp.MustCompile(`(?i)you are\s+claude\s+code|claude.?code.+official.+cli|anthropic.+official.+cli|anxthxropic.+official.+cli|you are\s+(?:cursor|windsurf|cline|aider|continue|copilot|cody)|you are\s+an?\s+(?:ai\s+)?(?:coding\s+|code\s+)?agent|cc_entrypoint\s*=\s*(?:cli|vscode|jetbrains|gui)|claude.?code.+issues|give feedback.+claude.?code|you are\s+.{0,30}(?:powerful\s+)?ai\s+agent|orchestration capabilities|OhMyOpenCode|<agent-identity>|<Role>|<Behavior_Instructions>`)
 
-// codebuddyNeutralSpan replaces one matched identity span. It is a noun phrase,
-// not a sentence, because it is spliced into the middle of the caller's own
-// clause: "You are Claude Code, Anthropic's official CLI for Claude." becomes
-// "You are a helpful coding assistant, a helpful coding assistant for Claude."
-// which collapses to one readable sentence below.
+// codebuddyNeutralSpan is a noun phrase, not a sentence: it is spliced mid-clause and
+// duplicates collapse below.
 const codebuddyNeutralSpan = "a helpful coding assistant"
 
-// codebuddyNeutralTag replaces a matched scaffolding tag so the caller's XML
-// structure survives with its closing pair intact.
+// codebuddyNeutralTag keeps the caller's XML closing pair intact.
 const codebuddyNeutralTag = "<instructions>"
 
-// codebuddyNeutralCollapse folds two neutral spans that only punctuation separates,
-// so an identity claim written across several alternatives does not repeat the
-// phrase. Anything else between two occurrences is caller text and is preserved.
+// codebuddyNeutralCollapse folds duplicate neutral spans separated only by punctuation;
+// caller text between them is preserved.
 var codebuddyNeutralCollapse = regexp.MustCompile(`(?i)` + regexp.QuoteMeta(codebuddyNeutralSpan) + `(?:[\s,;:.()\[\]<>/-]*` + regexp.QuoteMeta(codebuddyNeutralSpan) + `)+`)
 
 const (
 	neutralCodebuddyPrompt = "You are a helpful AI assistant that helps with software engineering tasks."
 
-	// codebuddyIdentityPrompt satisfies the Intl gateway's request shape (it
-	// answers 11101 to a body with no leading system message) and is used only
-	// when the caller sent no system/developer text at all. It is not a mask for
-	// the caller's own prompt.
+	// codebuddyIdentityPrompt only fills an absent instruction slot: Intl answers 11101
+	// without a leading system message.
 	codebuddyIdentityPrompt = "You are CodeBuddy Code."
 
-	// Rule labels name which guard fired. They reach the panel's live log view, so
-	// a user asking "why did my prompt get eaten" is answerable from the UI alone.
+	// Rule labels reach the panel's live log view, so a rewritten prompt is explainable
+	// from the UI alone.
 	codebuddyRuleIdentityMarker = "coding-agent identity marker"
 	codebuddyRuleTooLongFormat  = "%d chars > %d limit (raise CYRENE_CODEBUDDY_CN_MAX_SYSTEM_LEN)"
-	// codebuddyRuleStrayField and codebuddyRuleShapeDrop cover the two ways text
-	// can leave the instruction slot without passing through the message array:
-	// a mixed-shape body carrying top-level `system`/`instructions`, and a system
-	// message whose content has no text at all (image-only or scalar).
+	// The two ways instruction text bypasses the message array: top-level
+	// system/instructions fields, and text-less system content.
 	codebuddyRuleStrayField = "top-level instruction field carried an identity marker"
 	codebuddyRuleShapeDrop  = "system content had no text to preserve"
 
-	// codebuddyCNDefaultMaxSystemLen is the CN-only length catch-all: the marker
-	// regex enumerates known agents and cannot know the next one, so an over-long
-	// system prompt is treated as some agent's instruction file. Upstream applies
-	// no such gate to the Intl endpoint, so a long project prompt survives there.
+	// CN-only length catch-all: the marker regex cannot know the next agent, so over-long
+	// prompts count as agent files; Intl has no such gate.
 	codebuddyCNDefaultMaxSystemLen = 2000
 )
 
-// codebuddyCNMaxSystemLen is the live catch-all threshold, overridable because the
-// length rule is a heuristic that will occasionally eat a legitimate project
-// prompt. Resolved per request — one Atoi beside an outbound HTTP call is free,
-// and it keeps the knob observable to tests and to a restart-free override.
-// internal/provider must not depend on internal/config, and CYRENE_* is already
-// read in-package elsewhere (auth, system).
-//
-// An explicit 0 disables the catch-all entirely (the escape hatch for a caller
-// whose legitimate project prompt is long); anything unparseable or negative
-// falls back to the default.
+// codebuddyCNMaxSystemLen resolves per request for restart-free override (heuristic
+// occasionally eats legit prompts); env is read in-package because provider must not
+// depend on internal/config. Explicit 0 disables the catch-all; unparseable or negative
+// values fall back to the default.
 func codebuddyCNMaxSystemLen() int {
 	return envNonNegativeInt("CYRENE_CODEBUDDY_CN_MAX_SYSTEM_LEN", codebuddyCNDefaultMaxSystemLen)
 }
@@ -447,33 +418,21 @@ func envNonNegativeInt(key string, fallback int) int {
 	return fallback
 }
 
-// neutralizeCodebuddySystem rewrites one system message's content when it reads
-// as a third-party coding-agent identity. Tencent's WAF rejects those outright —
-// 400 code 11128 "Illegal API invocation from an unapproved channel", or the
-// sensitive-content refusal — and the trigger is the literal text, established by
-// bisecting it upstream of this repo, not by our own guess. Content arrives either
-// as a string or as typed text blocks depending on the inbound client shape, so
-// the match runs on flattened text while the replacement keeps the original shape.
-// maxLen <= 0 disables the length catch-all. The second return value names the
-// rule that fired, or "" when the content was left alone.
+// neutralizeCodebuddySystem rewrites agent-identity system content (the WAF trigger is
+// the literal text); matches flattened text but keeps the original content shape. maxLen
+// <= 0 disables the length catch-all; second return names the fired rule.
 func neutralizeCodebuddySystem(content any, maxLen int) (any, string) {
-	// No shape whitelist: the guard keys on flattened text, so every content shape
-	// JSON can produce (string, typed blocks, a bare block object) is inspected.
-	// Whitelisting shapes left a bypass where an agent identity file was forwarded
-	// verbatim and unlogged.
+	// No shape whitelist: whitelisting left a bypass where agent files in unexpected
+	// shapes were forwarded verbatim and unlogged.
 	text := messageContentText(content)
 	if text == "" {
 		return content, ""
 	}
-	// Count characters, not bytes: upstream's gate is JavaScript's string length
-	// (UTF-16 units), so a Chinese prompt measured in UTF-8 bytes would be judged
-	// roughly three times too long and a legitimate project prompt would be eaten.
-	// Astral characters (emoji) count one here versus two upstream — the looser
-	// direction, and never the trigger for the agent-file heuristic.
-	//
-	// The length catch-all runs first and is the ONLY branch that replaces the
-	// whole slot: a >2000-char agent instruction file has no safe span to cut,
-	// while a marker inside a normal prompt does.
+	// Count characters, not bytes: upstream's gate is JS string length (UTF-16 units), so
+	// UTF-8 bytes would judge Chinese prompts ~3x too long; astral chars count 1 here vs
+	// 2 upstream — the looser direction, never the trigger. Length catch-all runs first
+	// and is the ONLY whole-slot replacement: an over-long agent file has no safe span to
+	// cut.
 	if maxLen > 0 {
 		if n := utf8.RuneCountInString(text); n > maxLen {
 			return reshapeCodebuddySystem(content, neutralCodebuddyPrompt),
@@ -486,20 +445,12 @@ func neutralizeCodebuddySystem(content any, maxLen int) (any, string) {
 	return reshapeCodebuddySystem(content, neutralizeCodebuddyText(text)), codebuddyRuleIdentityMarker
 }
 
-// neutralizeCodebuddyText rewrites just the matched identity spans and returns
-// the caller's remaining wording byte-for-byte. Discarding the whole message on
-// a match — upstream 9router's behaviour — also throws away the project
-// instructions around the marker and any per-key systemPrompt an admin appended
-// into the same slot, which is the exact loss this gateway exists to avoid.
-// Removing the literal is enough for the WAF: the buddy-proxy #14 bisect flipped
-// 11128 to 200 by changing one character inside the phrase.
+// neutralizeCodebuddyText rewrites only matched spans, keeping the rest byte-for-byte
+// (whole-message discard would eat project instructions and the admin per-key
+// systemPrompt); removing the literal is enough to clear the WAF.
 func neutralizeCodebuddyText(text string) string {
-	// How much of the message the markers cover decides the strategy. Deleting the
-	// spans is right for a marker inside real instructions ("You are Claude Code.
-	// Be terse." keeps "Be terse."), but an identity claim written as one long
-	// sentence leaves a residue ("...for Claude.") that would then stand as the
-	// whole system prompt. Past two-thirds coverage the message *is* the claim, so
-	// it becomes the neutral sentence instead of a fragment.
+	// Past two-thirds marker coverage the message IS the identity claim, so replace it
+	// wholesale instead of leaving a residue fragment.
 	matched := 0
 	for _, span := range agentSystemPromptRegex.FindAllStringIndex(text, -1) {
 		matched += span[1] - span[0]
@@ -508,9 +459,8 @@ func neutralizeCodebuddyText(text string) string {
 		return neutralCodebuddyPrompt
 	}
 	out := agentSystemPromptRegex.ReplaceAllStringFunc(text, func(hit string) string {
-		// A tag-shaped match ("<Role>", "<agent-identity>") must be replaced by a
-		// tag: splicing prose in place of an opening tag strands its closing tag
-		// and corrupts the caller's XML scaffolding.
+		// Tag-shaped matches must become a tag: prose in place of an opening tag strands
+		// its closing pair.
 		if strings.HasPrefix(hit, "<") {
 			return codebuddyNeutralTag
 		}
@@ -526,29 +476,12 @@ func reshapeCodebuddySystem(content any, text string) any {
 	return []any{map[string]any{"type": "text", "text": text}}
 }
 
-// sanitizeCodebuddyRequest adapts an OpenAI-shape body to what the CodeBuddy
-// gateways accept. Two separate constraints, both verified upstream rather than
-// assumed from our own comments:
-//
-//   - Shape: the Intl endpoint answers 11101 to a body without a leading system
-//     message, and the CN endpoint answers 11101 to a non-stream request. Neither
-//     demands any particular system text.
-//   - Content: Tencent's WAF rejects a system prompt carrying a third-party
-//     coding-agent identity — 400 code 11128 "Illegal API invocation from an
-//     unapproved channel", or the sensitive-content refusal. The trigger is the
-//     literal wording (bisected in the independent buddy-proxy project, issue
-//     #14: removing one apostrophe from "Anthropic's official CLI for Claude"
-//     flips 11128 to 200), so only the matched spans are rewritten and the caller
-//     keeps the rest of its prompt.
-//
-// The pattern itself is upstream 9router's AGENT_PATTERN (open-sse/executors/
-// codebuddy-intl.js) and stays byte-identical, widened only for whitespace.
-// Upstream's handling (commit 3ca04639, 2026-11-08, which replaced the
-// discard-everything version this repo was ported from) tests that pattern and
-// then replaces the whole message; we deliberately keep the caller's surrounding
-// text, because whole-message discard also eats the per-key systemPrompt an admin
-// appends into the same slot. The exception is the CN length catch-all, where an
-// over-long agent instruction file has no safe span to cut.
+// sanitizeCodebuddyRequest adapts an OpenAI-shape body to the CodeBuddy gateways: Intl
+// answers 11101 without a leading system message, CN answers 11101 to non-stream
+// requests, and the WAF rejects third-party agent identities by literal text. Only
+// matched spans are rewritten — unlike upstream's whole-message discard — so the caller's
+// text and the admin per-key systemPrompt survive; the CN length catch-all is the sole
+// whole-slot exception.
 func sanitizeCodebuddyRequest(providerID string, bodyMap map[string]any) {
 	bodyMap["stream"] = true
 
@@ -577,24 +510,19 @@ func sanitizeCodebuddyRequest(providerID string, bodyMap map[string]any) {
 	case "codebuddy-cn":
 		bodyMap["messages"] = codebuddyCNMessages(rawMsgs, rewrites)
 	default:
-		// An unlisted codebuddy-* sibling keeps the plain OpenAI shape: neither the
-		// Intl leading-system rewrite nor the CN length gate is guessed for it. It
-		// still gets marker neutralization, because that is the half that costs an
-		// account. TestRegistryCoversEveryCodebuddyShape pins all three paths.
+		// Unlisted codebuddy-* siblings keep the plain OpenAI shape but still get marker
+		// neutralization (the account-costing
+		// half); TestRegistryCoversEveryCodebuddyShape pins all three paths.
 		bodyMap["messages"] = neutralizeCodebuddySystems(rawMsgs, 0, rewrites)
 	}
 	rewrites.log(providerID)
 }
 
-// neutralizeCodebuddyStrayFields guards the instruction slots that only exist on
-// mixed-shape bodies. A client posting to /v1/chat/completions can carry a
-// top-level `system` (Anthropic shape) or `instructions` (Responses shape), and
-// the OpenAI->OpenAI passthrough keeps unknown keys verbatim, so an agent
-// identity would reach the WAF without ever passing through the message array.
-// The legitimate /v1/messages and /v1/responses adapters convert those fields
-// into messages before this point, which makes this the malformed-client and
-// deliberate-evasion surface only. The keys stay in place — deleting them would
-// change the body shape upstream sees — only the matched spans are rewritten.
+// neutralizeCodebuddyStrayFields guards top-level system/instructions on mixed-shape
+// bodies: OpenAI->OpenAI passthrough keeps unknown keys verbatim, so identities bypass
+// the message array (legit adapters convert them earlier — this is the
+// malformed-client/evasion surface). Keys stay in place to preserve the body shape
+// upstream sees.
 func neutralizeCodebuddyStrayFields(bodyMap map[string]any, rewrites codebuddyRewrites) {
 	for _, key := range []string{"system", "instructions"} {
 		text, ok := bodyMap[key].(string)
@@ -606,14 +534,9 @@ func neutralizeCodebuddyStrayFields(bodyMap map[string]any, rewrites codebuddyRe
 	}
 }
 
-// enforceCodebuddyCNLength re-measures the CN instruction slot after the
-// guard/token-saver injections have grown it. The length catch-all in
-// neutralizeCodebuddySystem runs inside the sanitizer, which must come first for
-// shape reasons, but ApplyLoopGuard appends loopguard.TerminationPrompt (499
-// chars) into the very message that was just measured — so a 1500-2000 char
-// caller prompt would pass the gate and reach upstream over it, which is the
-// rejection the gate exists to prevent. Marker neutralization is NOT re-run
-// here: the injected text is ours and is already clean.
+// enforceCodebuddyCNLength re-measures after guard/token-saver injections:
+// TerminationPrompt (499 chars) grows the slot past the gate the sanitizer already
+// applied. Marker neutralization is not re-run — injected text is ours and clean.
 func enforceCodebuddyCNLength(providerID string, bodyMap map[string]any) {
 	if providerID != "codebuddy-cn" {
 		return
@@ -644,14 +567,10 @@ func enforceCodebuddyCNLength(providerID string, bodyMap map[string]any) {
 	rewrites.log(providerID)
 }
 
-// codebuddyRewrites counts how often each guard fired within one request.
-// Replacing client text is the one thing in this path that can silently change an
-// answer, so it must never happen without a trace the operator can see in the
-// panel's live log view — but the trace is aggregated, not per message: the
-// messages array is client-controlled (a 10 MiB body carries ~200k minimal
-// messages) and every credential retry re-runs the sanitizer, so one Warn per
-// rewrite would let a single request wipe the 1000-line log ring and serialize
-// that many ring memmoves against all logging in the process.
+// codebuddyRewrites counts guard firings per request so text replacement is always
+// traceable, but logs are aggregated: client-controlled message counts (~200k per 10 MiB
+// body) times credential retries would let one request wipe the 1000-line log ring and
+// serialize that many memmoves against all logging.
 type codebuddyRewrites map[string]int
 
 func (r codebuddyRewrites) add(rule string) {
@@ -673,11 +592,9 @@ func (r codebuddyRewrites) log(providerID string) {
 	}
 }
 
-// codebuddyIntlMessages folds the caller's own system/developer text into the
-// single leading system message the Intl gateway demands, neutralizing agent
-// identity markers inside it. The previous behaviour discarded that text
-// unconditionally — no upstream basis, and it silently dropped the per-key
-// systemPrompt an admin configures on an API key.
+// codebuddyIntlMessages folds caller system/developer text into the single leading system
+// message Intl demands (11101 otherwise), neutralizing markers inside; discarding it
+// would drop the admin per-key systemPrompt.
 func codebuddyIntlMessages(rawMsgs []any, rewrites codebuddyRewrites) []any {
 	var prompts []string
 	out := make([]any, 0, len(rawMsgs)+1)
@@ -691,9 +608,8 @@ func codebuddyIntlMessages(rawMsgs []any, rewrites codebuddyRewrites) []any {
 			content := msgMap["content"]
 			text := messageContentText(content)
 			if text == "" {
-				// Content that exists but carries no text (image-only blocks, a
-				// scalar) is about to vanish from the instruction slot. That is a
-				// rewrite as much as a marker substitution is, so it gets a rule.
+				// Text-less content (image-only blocks, scalar) vanishing from the slot
+				// is a rewrite too, so it gets a rule.
 				if content != nil && content != "" {
 					rewrites.add(codebuddyRuleShapeDrop)
 				}
@@ -725,14 +641,11 @@ func codebuddyIntlMessages(rawMsgs []any, rewrites codebuddyRewrites) []any {
 	return append([]any{map[string]any{"role": "system", "content": system}}, out...)
 }
 
-// codebuddyCNMessages leaves the message array in place — the CN endpoint takes
-// the plain OpenAI shape — only guarantees a leading system message, then
-// neutralizes agent-shaped system text with the CN length catch-all enabled.
+// codebuddyCNMessages keeps the plain OpenAI array, guarantees a leading system message,
+// and enables the CN length catch-all.
 func codebuddyCNMessages(rawMsgs []any, rewrites codebuddyRewrites) []any {
-	// Presence means "the caller already filled the instruction slot". Both roles
-	// count — Intl folds developer into system, so a developer-only body must not
-	// be handed a second leading slot — and the slot must carry text, because an
-	// empty or null system message satisfies neither upstream nor us.
+	// Both roles count and the slot must carry text: a developer-only or empty system
+	// body must not get a second leading slot.
 	hasSystem := false
 	for _, m := range rawMsgs {
 		msgMap, ok := m.(map[string]any)
@@ -755,10 +668,9 @@ func codebuddyCNMessages(rawMsgs []any, rewrites codebuddyRewrites) []any {
 	return neutralizeCodebuddySystems(messages, codebuddyCNMaxSystemLen(), rewrites)
 }
 
-// neutralizeCodebuddySystems rewrites agent-shaped system/developer messages and
-// leaves everything else, including user and assistant text, untouched. Both
-// roles are guarded on every shape: the WAF reads the instruction slot, and an
-// OpenAI-shape body can carry it as either.
+// neutralizeCodebuddySystems guards system AND developer roles on every shape — the WAF
+// reads the instruction slot, which an OpenAI-shape body can carry as either — and leaves
+// user/assistant text untouched.
 func neutralizeCodebuddySystems(rawMsgs []any, maxLen int, rewrites codebuddyRewrites) []any {
 	out := make([]any, 0, len(rawMsgs))
 	for _, m := range rawMsgs {
@@ -785,9 +697,8 @@ func neutralizeCodebuddySystems(rawMsgs []any, maxLen int, rewrites codebuddyRew
 	return out
 }
 
-// normalizeReasoningMaxTokens rewrites legacy max_tokens to
-// max_completion_tokens for OpenAI reasoning models (gpt-5.x, gpt-6.x, o-series),
-// which reject max_tokens with HTTP 400 (9router#7c42d8f8 parity).
+// normalizeReasoningMaxTokens rewrites max_tokens to max_completion_tokens for OpenAI
+// reasoning models (gpt-5.x/6.x, o-series), which reject max_tokens with HTTP 400.
 func normalizeReasoningMaxTokens(model string, bodyMap map[string]any) {
 	m := strings.ToLower(model)
 	if strings.Contains(m, "gpt-5") || strings.Contains(m, "gpt-6") || strings.Contains(m, "o1") || strings.Contains(m, "o3") || strings.Contains(m, "o4") {
@@ -874,9 +785,9 @@ func stableNamespaceUUID(key string) string {
 }
 
 func applyCodebuddyConversationHeaders(req *http.Request, bodyMap map[string]any) {
-	// Canonical conversation identity. Upstream tagging additionally accepts the
-	// first user message as a last resort (routing affinity deliberately does
-	// not, so similar openings of unrelated chats never share an account).
+	// Upstream tagging accepts the first user message as a last resort; routing affinity
+	// deliberately does not, so similar openings of unrelated chats never share an
+	// account.
 	conversationKey := SessionKeyFromBodyMap(bodyMap)
 	if conversationKey == "" {
 		if first := FirstUserText(bodyMap); first != "" {

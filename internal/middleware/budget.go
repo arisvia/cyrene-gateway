@@ -1,14 +1,10 @@
 // Package middleware — inbound per-key token budget enforcement for /v1/* endpoints.
 //
-// Design: a key may carry a daily and/or monthly token budget (UTC day /
-// calendar month). Before dispatch, the middleware sums the key's recorded
-// prompt+completion tokens for the active window(s) and rejects with 429 once a
-// budget is exhausted. It runs AFTER APIKeyAuth so only authenticated keys are
-// checked, and keys without a budget pass through untouched (no query).
-//
-// Best-effort, like the RPM window: usage is recorded after a request completes,
-// so concurrent in-flight requests may overshoot a budget slightly. A short
-// per-key cache bounds the aggregation cost on busy gateways.
+// A key may carry a daily (UTC day) and/or monthly token budget; the middleware sums
+// recorded prompt+completion tokens for the active window(s) and rejects with 429
+// once exhausted. Runs AFTER APIKeyAuth; budgetless keys pass through with no query.
+// Best-effort: usage is recorded after completion, so concurrent in-flight requests
+// may overshoot slightly; a short per-key cache bounds the aggregation cost.
 package middleware
 
 import (

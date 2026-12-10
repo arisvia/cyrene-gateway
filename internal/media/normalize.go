@@ -8,11 +8,9 @@ import (
 	"time"
 )
 
-// Response-side normalization: provider-native media bodies are converted to
-// the OpenAI-compatible contract the gateway advertises downstream
-// (/v1/images/generations, /v1/audio/speech, /v1/audio/transcriptions).
-// Formats whose upstream already speaks OpenAI ("openai", "openrouter",
-// "elevenlabs" raw audio) pass through untouched.
+// Response-side normalization: provider-native media bodies are converted to the
+// OpenAI-compatible contract the gateway advertises downstream. Formats whose
+// upstream already speaks OpenAI pass through untouched.
 
 // NeedsImageNormalization reports whether the image format returns a body
 // that is not OpenAI-shaped and must be converted before proxying.
@@ -113,9 +111,8 @@ func NormalizeImage(format string, raw []byte) ([]byte, error) {
 		}
 		return openAIImageBody([]string{st.Image})
 	case "fal":
-		// fal answers {"images":[{"url":...}]}. It serves hosted URLs rather
-		// than inline base64, so the OpenAI shape carries url instead of
-		// b64_json — the downstream contract allows either.
+		// fal serves hosted URLs, not inline base64; the OpenAI shape carries url
+		// instead of b64_json — the downstream contract allows either.
 		var fr struct {
 			Images []struct {
 				URL string `json:"url"`
