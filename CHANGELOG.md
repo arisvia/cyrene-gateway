@@ -2,6 +2,26 @@
 
 所有显著变更记录于此。格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本遵循[语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.16.0] - 2026-12-10
+
+### Added
+- **基于 models.dev 的请求成本估算**：`usage.cost` 列此前恒为 0，现按 models.dev 费率卡在记账时计算。费率索引按 `(provider, model)` 而非平铺模型 id 建立——4041 个唯一 id 中有 1225 个跨 provider 重复、其中 979 个费率不一致（`claude-opus-5` 每百万输入 token 从 $5 到 $1.17 不等），平铺表会让部分连接按转售商、部分按第一方计价，且取舍由 provider id 字典序决定。支持长上下文分档（取 `cost.tiers[].tier.size` 真实阈值，而非 `context_over_200k` 字段名中写死的 200K）、缓存读写分档计价、渠道→厂商映射与 `canonical_model_id` 归一；仅对上游真实上报的 token 计价，`len/4` 兜底估算不参与计费，未匹配到费率的行标记 `price_unknown` 而非记为 0。
+- **RTK 测试输出结构化过滤**：`go test -json` 与 pytest 输出不再走首尾截断（失败断言细节恰在输出中部），改为保留全部失败证据、丢弃通过用例噪音的结构化过滤。覆盖编译错误（`go test -json` 以 `ImportPath` + `build-output` 下发，不含 `Package` 字段）、超时与 `os.Exit(1)` 等无 per-test 判决的场景、pytest `short test summary info` 块及 `-q --tb=no` 形态。
+- **文件查看类工具豁免压缩**：`read` / `read_file` / `view` / `cat` 等输出为磁盘字节原样视图的工具结果在所有压缩级别下保持不变，避免后续 Edit 因字节失配而失败。覆盖 Claude Code `NotebookRead`、Gemini CLI `read_many_files`、Cursor/Claude Code 的 `mcp__filesystem__*` 命名空间形式，并在 assistant 轮次被裁剪或代理丢弃时回退到结果自身的 `name` 字段识别。
+- **上游 TLS 密钥交换组收敛**：默认仅提供 `X25519:P-256:P-384`，规避默认后量子混合 ClientHello 被 DPI 设备、企业 TLS 终端或 TUN fake-IP 代理重置而表现为「上游偶发失败」的问题；`CYRENE_TLS_ECDH_CURVES` 可覆盖，部分有效值按可解析部分生效而不会静默回退。
+
+### Fixed
+- **流式缓存写 token 少计**：两处 Anthropic SSE 聚合循环遗漏 `CacheWriteTokens`（其中一处连 `CachedTokens` 也未合并），缓存写 token 按输入价计费，导致每个流式写缓存轮次按两档费率之差少计（`claude-opus-5` 为 $5.00 vs $6.25/百万）。
+- **测试输出误判毁坏非测试内容**：RTK 过滤器入口曾以宽松的通过/失败计数正则作为判定条件，应用日志、`gh run view --log` 输出与 CI 摘要中引用的计数横幅会命中，随后只保留该横幅、删除其余全部内容（实测 1913 → 162 字节）。现要求真实的 pytest 会话标记或显式 FAILURES/ERRORS/short-summary 横幅。
+- **pytest 失败详情被内部横幅截断**：失败段内 captured stdout 中的 `===== something =====` 行被当作段落边界，导致其所属失败详情被截断；段落边界现取 pytest 自身横幅白名单。
+- **CRLF 文本内容丢失**：控制字符归一化曾把 CRLF 的 `\r` 当作终端重绘覆盖，删除整行内容，Windows 文件列表会被清空为空字符串；现仅将其后仍有内容的 `\r` 视为重绘，CRLF 行尾原样保留。
+- **转售渠道费率被 canonical 跳转覆盖**：映射渠道自身即转售商时（`glm`→`zai`、`alicode`→`alibaba` 等），`canonical_model_id` 归一会丢弃运营方实际付费的费率并替换为其他厂商（实测 11 个渠道 165 个 id 发生换厂商，`zai/glm-5` $1.00/$3.20 被替换为 `zhipuai` $0.59758/$2.68911）。现渠道自有费率卡优先，canonical 仅用于 models.dev 未收录的渠道；渠道已知但不发布该模型时判定为未匹配，不再借用其他厂商费率。
+- **GLM 渠道指向转售商**：`glm` / `glm-cn` 原映射到 `zai`（转售商），应为第一方 `zhipuai`（同 id 费率约差一倍）。
+- **第一方厂商名单缺失**：`firstPartyVendors` 缺少 `minimax` / `meta` / `xiaomi` / `amazon` / `zhipuai` 等 14 个厂商，导致未映射渠道的同 id 费率由字典序靠前的转售商胜出（`MiniMax-M3` 高估约 140%）。
+- **Antigravity Claude 模型无法定价**：`google` 不发布任何 claude id，Antigravity 的 Claude 流量会落入按模型 id 的兜底匹配；现渠道映射支持多厂商有序列表。
+- **非 CSI 转义序列未清理**：控制字符归一化的前置判断仅匹配 `\x1b]`，`ESC N` / `ESC =` 等序列会残留。
+
+
 ## [1.15.1] - 2026-12-03
 
 ### Added
