@@ -3,6 +3,7 @@ package config
 import (
 	"flag"
 	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -82,5 +83,26 @@ func TestFlagContract(t *testing.T) {
 	}
 	if !cfg.ShowVersion {
 		t.Errorf("expected show-version true")
+	}
+}
+
+func TestExpandHomeDir(t *testing.T) {
+	home := filepath.Join(string(filepath.Separator), "home", "tester")
+	cases := []struct {
+		in   string
+		home string
+		want string
+	}{
+		{"~", home, home},
+		{"~/.cyrene-gateway", home, filepath.Join(home, ".cyrene-gateway")},
+		{`~\.cyrene-gateway`, home, filepath.Join(home, ".cyrene-gateway")},
+		{"/var/lib/cyrene", home, "/var/lib/cyrene"},
+		{"~/.cyrene-gateway", "", "~/.cyrene-gateway"},
+		{"", home, ""},
+	}
+	for _, tc := range cases {
+		if got := expandHomeDir(tc.in, tc.home); got != tc.want {
+			t.Errorf("expandHomeDir(%q, %q) = %q, want %q", tc.in, tc.home, got, tc.want)
+		}
 	}
 }

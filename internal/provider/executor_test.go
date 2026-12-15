@@ -704,4 +704,16 @@ func TestSanitizeCodebuddyRequest_NewMarkersAndExtraRules(t *testing.T) {
 			t.Errorf("%s extra rules: got %q, want %q", pid, got, want)
 		}
 	}
+
+	// Changing the env var must invalidate the compiled-rule cache and collapse adjacent neutral spans.
+	t.Setenv(codebuddyExtraRulesEnv, "SecondAgent")
+	body := map[string]any{"messages": []any{
+		map[string]any{"role": "system", "content": "You are OpenCode, SecondAgent. Keep rules."},
+		map[string]any{"role": "user", "content": "hi"},
+	}}
+	sanitizeCodebuddyRequest("codebuddy-cn", body)
+	got := body["messages"].([]any)[0].(map[string]any)["content"].(string)
+	if got != codebuddyNeutralSpan+". Keep rules." {
+		t.Errorf("hot-patched extra rule should refresh cache and collapse spans, got %q", got)
+	}
 }

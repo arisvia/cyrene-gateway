@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/arisvia/cyrene-gateway/internal/model"
 	"github.com/arisvia/cyrene-gateway/internal/provider"
@@ -213,5 +214,67 @@ func TestTestModelGithubReasoningUsesMaxCompletionTokens(t *testing.T) {
 	}
 	if capturedBody["max_completion_tokens"] == nil {
 		t.Errorf("github/gpt-5 probe must send max_completion_tokens: %+v", capturedBody)
+	}
+}
+
+func TestInspectTestSuccessResponseAndErrorParsingEdgeCases(t *testing.T) {
+	// SSE with id:/retry: metadata and mixed-case Content-Type must still inspect data:.
+	sseResp := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"Text/Event-Stream; charset=utf-8"}},
+		Body: io.NopCloser(strings.NewReader(
+			"id: evt-1\nretry: 3000\nevent: error\ndata: {\"code\":11128,\"msg\":\"request illegal\"}\n\n",
+		)),
+	}
+	if ok, msg := inspectTestSuccessResponse(sseResp); ok || !strings.Contains(msg, "11128") {
+		t.Fatalf("expected 200 SSE error after id/retry to fail, got ok=%v msg=%q", ok, msg)
+	}
+
+	// Falsy JSON error fields on 200 responses must not be flagged as failures.
+	for _, payload := range []string{`{"error":false,"ok":true}`, `{"error":"","ok":true}`, `{"error":{},"ok":true}`} {
+		if ok, msg := checkTestEnvelopeOK(http.StatusOK, []byte(payload)); !ok {
+			t.Errorf("checkTestEnvelopeOK(%s) falsely failed: %q", payload, msg)
+		}
+	}
+
+	// Long Chinese plain-text errors must stay valid UTF-8 after truncation.
+	longCN := strings.Repeat("请求被网关拦截限制", 20)
+	formatted := parseUpstreamErrorMessage(http.StatusForbidden, []byte(longCN))
+	if !utf8.ValidString(formatted) {
+		t.Errorf("truncated Chinese error produced invalid UTF-8: %q", formatted)
+	}
+	if !strings.HasSuffix(formatted, "...") {
+		t.Errorf("expected ellipsis suffix on truncated snippet, got %q", formatted)
+	}
+
+	// HTML error pages should surface <title> instead of raw HTML markup.
+	htmlErr := parseUpstreamErrorMessage(http.StatusBadGateway, []byte("<!DOCTYPE html><html><head><title>502 Bad Gateway</title></head><body><h1>502</h1></body></html>"))
+	if htmlErr != "HTTP 502: 502 Bad Gateway" {
+		t.Errorf("HTML error parsing = %q, want %q", htmlErr, "HTTP 502: 502 Bad Gateway")
+	}
+
+	// testConnection must catch 200 JSON error envelopes too (not just SSE).
+	mockJSONErr := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, `{"code":11128,"msg":"request illegal"}`)
+	}))
+	defer mockJSONErr.Close()
+
+	srv, database := setupTestServer(t)
+	conn := &model.ProviderConnection{
+		ID:       "cb-intl-200-err",
+		Provider: "codebuddy",
+		AuthType: "oauth",
+		IsActive: true,
+		Data: model.ConnectionData{
+			AccessToken: "tok",
+			BaseURL:     mockJSONErr.URL + "/v2/chat/completions",
+		},
+	}
+	_ = database.CreateConnection(conn)
+	res := srv.testConnection(httptest.NewRequest("POST", "/test", nil), conn, srv.getHTTPClient(5*time.Second))
+	if res.OK || !strings.Contains(res.Error, "11128") {
+		t.Errorf("testConnection must fail on 200 JSON error envelope, got %+v", res)
 	}
 }

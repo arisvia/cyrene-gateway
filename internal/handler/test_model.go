@@ -132,17 +132,21 @@ func (s *Server) handleTestModel(w http.ResponseWriter, r *http.Request) {
 		resp, err := client.Do(upReq)
 		latency := time.Since(start)
 		if err != nil {
-			writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error(), "latency": latency.String()})
+			writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": sanitizeTransportError(err), "latency": latency.String()})
 			return
 		}
 		defer resp.Body.Close()
-		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
 		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			if ok, errMsg := inspectTestSuccessResponse(resp); !ok {
+				writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": errMsg, "latency": latency.String(), "code": resp.StatusCode})
+				return
+			}
 			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "latency": latency.String(), "code": resp.StatusCode})
-		} else {
-			errMsg := parseUpstreamErrorMessage(resp.StatusCode, errBody)
-			writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": errMsg, "latency": latency.String(), "code": resp.StatusCode})
+			return
 		}
+		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		errMsg := parseUpstreamErrorMessage(resp.StatusCode, errBody)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": errMsg, "latency": latency.String(), "code": resp.StatusCode})
 		return
 	}
 
@@ -287,11 +291,12 @@ func (s *Server) handleTestQoderModel(w http.ResponseWriter, r *http.Request, co
 		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": errMsg, "latency": latency.String(), "code": resp.StatusCode})
 		return
 	}
-	// Peek first non-empty SSE line so HTTP-200 error envelopes surface accurately.
+	// Peek until the first real unwrapped SSE chunk or terminal error, skipping SSE
+	// metadata lines and Qoder control frames ([NOT_EXCEED_QUOTA], [NOTIFICATIONS]#...).
 	scanner := bufio.NewScanner(io.LimitReader(resp.Body, 64*1024))
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
+		if line == "" || strings.HasPrefix(line, ":") || strings.HasPrefix(line, "event:") || strings.HasPrefix(line, "id:") || strings.HasPrefix(line, "retry:") {
 			continue
 		}
 		if sig := provider.ExtractQoderQueueSignalFromLine(line); sig.Queued {
@@ -302,24 +307,34 @@ func (s *Server) handleTestQoderModel(w http.ResponseWriter, r *http.Request, co
 			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "latency": latency.String(), "code": resp.StatusCode})
 			return
 		}
-		if data, done := provider.UnwrapQoderSSELine(line, "qoder/"+qoderKey); done && data != "" {
+		data, done := provider.UnwrapQoderSSELine(line, "qoder/"+qoderKey)
+		if done && data != "" {
 			status, norm := normalizeQoderFailure(data)
 			writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": parseUpstreamErrorMessage(status, []byte(norm)), "latency": latency.String(), "code": status})
 			return
 		}
-		break
+		if done || data != "" {
+			break
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "latency": latency.String(), "code": resp.StatusCode})
+}
+
+func isEventStreamContentType(contentType string) bool {
+	return strings.Contains(strings.ToLower(contentType), "text/event-stream")
 }
 
 // inspectTestSuccessResponse peeks a 2xx probe body (or first SSE data frame) so
 // in-band HTTP 200 error envelopes surface as failures without draining an open stream.
 func inspectTestSuccessResponse(resp *http.Response) (bool, string) {
-	if strings.Contains(resp.Header.Get("Content-Type"), "text/event-stream") {
+	if isEventStreamContentType(resp.Header.Get("Content-Type")) {
 		scanner := bufio.NewScanner(io.LimitReader(resp.Body, 64*1024))
 		for scanner.Scan() {
 			line := strings.TrimSpace(scanner.Text())
-			if line == "" || strings.HasPrefix(line, ":") || strings.HasPrefix(line, "event:") {
+			if line == "" || strings.HasPrefix(line, ":") ||
+				strings.HasPrefix(line, "event:") ||
+				strings.HasPrefix(line, "id:") ||
+				strings.HasPrefix(line, "retry:") {
 				continue
 			}
 			if strings.HasPrefix(line, "data:") {
@@ -350,8 +365,12 @@ func checkTestEnvelopeOK(statusCode int, body []byte) (bool, string) {
 	if err := json.Unmarshal(trimmed, &env); err != nil {
 		return true, ""
 	}
-	if len(env.Error) > 0 && string(bytes.TrimSpace(env.Error)) != "null" {
-		return false, parseUpstreamErrorMessage(statusCode, trimmed)
+	if rawErr := string(bytes.TrimSpace(env.Error)); rawErr != "" {
+		switch rawErr {
+		case "null", "false", `""`, "{}", "[]":
+		default:
+			return false, parseUpstreamErrorMessage(statusCode, trimmed)
+		}
 	}
 	code := strings.TrimSpace(strings.Trim(string(env.Code), `"`))
 	if code != "" && code != "null" && code != "0" && code != "200" && env.Msg != "" {
@@ -422,13 +441,50 @@ func parseUpstreamErrorMessage(statusCode int, body []byte) string {
 			return format(topCode, "")
 		}
 	}
+	// HTML error pages (CDN/WAF/reverse-proxy): extract <title> if available instead of raw markup.
+	lowerTrimmed := strings.ToLower(string(trimmed))
+	if strings.HasPrefix(lowerTrimmed, "<!doctype html") || strings.HasPrefix(lowerTrimmed, "<html") {
+		if title := extractHTMLTitle(string(trimmed)); title != "" {
+			return fmt.Sprintf("HTTP %d: %s", statusCode, truncateUTF8(title, 200))
+		}
+		return defaultMsg
+	}
 	// Non-JSON plain-text body (WAF / proxy / gateway): surface a compact snippet.
 	snippet := strings.Join(strings.Fields(string(trimmed)), " ")
 	if len(snippet) > 200 {
-		snippet = snippet[:200] + "..."
+		snippet = truncateUTF8(snippet, 200) + "..."
 	}
 	if snippet != "" {
 		return fmt.Sprintf("HTTP %d: %s", statusCode, snippet)
 	}
 	return defaultMsg
+}
+
+func truncateUTF8(s string, maxBytes int) string {
+	if len(s) <= maxBytes || maxBytes <= 0 {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && (s[cut]&0xC0) == 0x80 {
+		cut--
+	}
+	return s[:cut]
+}
+
+func extractHTMLTitle(html string) string {
+	lower := strings.ToLower(html)
+	start := strings.Index(lower, "<title")
+	if start < 0 {
+		return ""
+	}
+	gt := strings.IndexByte(lower[start:], '>')
+	if gt < 0 {
+		return ""
+	}
+	bodyStart := start + gt + 1
+	end := strings.Index(lower[bodyStart:], "</title>")
+	if end < 0 {
+		return ""
+	}
+	return strings.Join(strings.Fields(html[bodyStart:bodyStart+end]), " ")
 }

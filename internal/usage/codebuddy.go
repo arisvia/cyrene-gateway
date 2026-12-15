@@ -106,9 +106,11 @@ func fetchCodebuddy(ctx context.Context, client *http.Client, c QuotaCredentials
 	targetURL := sameOriginURL(c, codebuddyBillingResourcePath)
 	userAgent := provider.CodebuddyUserAgent(c.Provider)
 	ideType := "CLI"
+	domain := "copilot.tencent.com"
 
 	if c.Provider == "codebuddy" {
 		ideType = "IDE"
+		domain = "www.codebuddy.ai"
 	}
 	if c.BaseURL != "" {
 		targetURL = c.BaseURL
@@ -129,6 +131,7 @@ func fetchCodebuddy(ctx context.Context, client *http.Client, c QuotaCredentials
 	req.Header.Set("X-Product", "SaaS")
 	req.Header.Set("X-IDE-Type", ideType)
 	req.Header.Set("X-IDE-Name", ideType)
+	req.Header.Set("X-Domain", domain)
 	req.Header.Set("x-requested-with", "XMLHttpRequest")
 	req.Header.Set("x-codebuddy-request", "1")
 

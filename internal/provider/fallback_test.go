@@ -617,4 +617,28 @@ func TestIsQuotaOrRateLimitCooldown(t *testing.T) {
 	if IsQuotaOrRateLimitCooldown(authConn) {
 		t.Error("auth failure must not be classified as a recoverable quota cooldown")
 	}
+
+	// Stale BackoffLevel from an earlier 429 must not cause a subsequent auth error to be misclassified.
+	staleBackoffAuth := &model.ProviderConnection{
+		Data: model.ConnectionData{RateLimitedUntil: future, BackoffLevel: 2, LastError: "HTTP 401: invalid api key"},
+	}
+	if IsQuotaOrRateLimitCooldown(staleBackoffAuth) {
+		t.Error("auth failure with stale BackoffLevel must not be classified as a recoverable quota cooldown")
+	}
+	ApplyErrorState(backoffConn, 401, "HTTP 401: unauthorized")
+	if backoffConn.Data.BackoffLevel != 0 {
+		t.Errorf("ApplyErrorState(401) must reset stale BackoffLevel, got %d", backoffConn.Data.BackoffLevel)
+	}
+
+	// CodeBuddy 11128 WAF rejection uses backoff, not quota exhaustion; quota refresh must not clear it.
+	wafConn := &model.ProviderConnection{
+		Data: model.ConnectionData{
+			RateLimitedUntil: future,
+			BackoffLevel:     2,
+			LastError:        `{"code":11128,"msg":"request illegal"}`,
+		},
+	}
+	if IsQuotaOrRateLimitCooldown(wafConn) {
+		t.Error("CodeBuddy 11128 WAF backoff must not be classified as a recoverable quota cooldown")
+	}
 }

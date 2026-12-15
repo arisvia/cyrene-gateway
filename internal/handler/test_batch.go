@@ -215,24 +215,39 @@ func (s *Server) testConnection(r *http.Request, conn *model.ProviderConnection,
 		if genModel == "" {
 			genModel = "gemini-3-flash"
 		}
-		genBody, _ := json.Marshal(map[string]any{
-			"project": projID,
-			"model":   genModel,
+		targetModel, _, _, isImage := resolveAntigravityModel(genModel, "", s.getAntigravityAvailableModels())
+		upstreamAction := "streamGenerateContent?alt=sse"
+		if isImage {
+			upstreamAction = "generateContent"
+		}
+		envelope := map[string]any{
+			"project":   projID,
+			"model":     targetModel,
+			"userAgent": "antigravity",
+			"requestId": fmt.Sprintf("probe-%d", time.Now().UnixMilli()),
 			"request": map[string]any{
 				"contents":         []any{map[string]any{"role": "user", "parts": []any{map[string]any{"text": "ping"}}}},
 				"generationConfig": map[string]any{"maxOutputTokens": 1},
 			},
-		})
-		genURL := provider.AntigravityBaseURL + "/v1internal:generateContent"
-		if conn.Data.BaseURL != "" {
-			genURL = strings.TrimRight(conn.Data.BaseURL, "/") + "/v1internal:generateContent"
 		}
+		if isImage {
+			envelope["requestType"] = "image_gen"
+		}
+		genBody, _ := json.Marshal(envelope)
+		genBase := provider.AntigravityBaseURL
+		if conn.Data.BaseURL != "" {
+			genBase = strings.TrimRight(conn.Data.BaseURL, "/")
+		}
+		genURL := fmt.Sprintf("%s/v1internal:%s", genBase, upstreamAction)
 		genReq, genErr := http.NewRequestWithContext(r.Context(), "POST", genURL, bytes.NewReader(genBody))
 		if genErr != nil {
 			return testResult{OK: false, Error: "failed to create generation probe"}
 		}
 		genReq.Header.Set("Authorization", "Bearer "+conn.Data.AccessToken)
 		genReq.Header.Set("Content-Type", "application/json")
+		if !isImage {
+			genReq.Header.Set("Accept", "text/event-stream")
+		}
 		genReq.Header.Set("User-Agent", provider.AntigravityUserAgent)
 		genResp, genErr := client.Do(genReq)
 		if genErr != nil {
@@ -243,18 +258,19 @@ func (s *Server) testConnection(r *http.Request, conn *model.ProviderConnection,
 			}
 			return testResult{OK: false, Latency: latency.String(), LatencyMS: latency.Milliseconds(), Error: conn.Data.LastError}
 		}
-		genRespBody, _ := io.ReadAll(genResp.Body)
-		genResp.Body.Close()
+		defer genResp.Body.Close()
 		if genResp.StatusCode != http.StatusOK {
-			errMsg := fmt.Sprintf("generation probe HTTP %d", genResp.StatusCode)
-			var errEnvelope struct {
-				Error struct {
-					Message string `json:"message"`
-				} `json:"error"`
+			genRespBody, _ := io.ReadAll(io.LimitReader(genResp.Body, 4096))
+			errMsg := parseUpstreamErrorMessage(genResp.StatusCode, genRespBody)
+			conn.Data.TestStatus = "error"
+			conn.Data.LastError = errMsg
+			if conn.ID != "" {
+				s.DB.UpdateConnectionHealth(conn.ID, conn.Data)
 			}
-			if json.Unmarshal(genRespBody, &errEnvelope) == nil && errEnvelope.Error.Message != "" {
-				errMsg = errEnvelope.Error.Message
-			}
+			return testResult{OK: false, Latency: latency.String(), LatencyMS: latency.Milliseconds(), Code: genResp.StatusCode, Error: errMsg}
+		}
+		if ok, errMsg := inspectTestSuccessResponse(genResp); !ok {
+			latency = time.Since(start)
 			conn.Data.TestStatus = "error"
 			conn.Data.LastError = errMsg
 			if conn.ID != "" {
@@ -360,23 +376,7 @@ func (s *Server) testConnection(r *http.Request, conn *model.ProviderConnection,
 			// CodeBuddy CN only accepts streaming chat completions with the full
 			// CLI fingerprint, leading system prompt, and conversation/request ID
 			// header family; reuse PrepareUpstreamRequest so probes stay in sync.
-			chatModel := probe("glm-5.3-flash")
-			rawBody, _ := json.Marshal(map[string]any{
-				"model":      chatModel,
-				"max_tokens": 16,
-				"stream":     true,
-				"messages":   []any{map[string]any{"role": "user", "content": "Hi"}},
-			})
-			prep, _, prepErr := provider.PrepareUpstreamRequest(
-				r.Context(),
-				provider.ExecutionRequest{Model: chatModel, RawBody: rawBody, Stream: true},
-				provider.ExecutionCandidate{
-					Connection:   conn,
-					ModelInfo:    model.ModelInfo{Provider: conn.Provider, Model: chatModel},
-					ProviderInfo: providerInfo,
-				},
-				nil,
-			)
+			prep, prepErr := prepareProbeRequest(r, conn, providerInfo, probe("glm-5.3-flash"))
 			if prepErr != nil {
 				return testResult{OK: false, Error: prepErr.Error()}
 			}
@@ -384,23 +384,7 @@ func (s *Server) testConnection(r *http.Request, conn *model.ProviderConnection,
 		} else if effectiveAPIType == "responses" && conn.Provider == "openai" && conn.Data.BaseURL == "" {
 			// OpenAI OAuth (Codex) uses chatgpt.com/backend-api/codex/responses
 			// and has no /models endpoint; probe with a minimal Responses request.
-			chatModel := probe("gpt-5.1-codex-mini")
-			rawBody, _ := json.Marshal(map[string]any{
-				"model":      chatModel,
-				"max_tokens": 16,
-				"stream":     true,
-				"messages":   []any{map[string]any{"role": "user", "content": "Hi"}},
-			})
-			prep, _, prepErr := provider.PrepareUpstreamRequest(
-				r.Context(),
-				provider.ExecutionRequest{Model: chatModel, RawBody: rawBody, Stream: true},
-				provider.ExecutionCandidate{
-					Connection:   conn,
-					ModelInfo:    model.ModelInfo{Provider: conn.Provider, Model: chatModel},
-					ProviderInfo: providerInfo,
-				},
-				nil,
-			)
+			prep, prepErr := prepareProbeRequest(r, conn, providerInfo, probe("gpt-5.1-codex-mini"))
 			if prepErr != nil {
 				return testResult{OK: false, Error: prepErr.Error()}
 			}
@@ -498,7 +482,8 @@ func (s *Server) testConnection(r *http.Request, conn *model.ProviderConnection,
 		return testResult{OK: false, Latency: latency.String(), LatencyMS: latency.Milliseconds(), Error: err.Error()}
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode >= 200 && resp.StatusCode < 300 && strings.Contains(resp.Header.Get("Content-Type"), "text/event-stream") {
+	isSSE := isEventStreamContentType(resp.Header.Get("Content-Type"))
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 && isSSE {
 		if ok, errMsg := inspectTestSuccessResponse(resp); !ok {
 			conn.Data.TestStatus = "error"
 			conn.Data.LastError = errMsg
@@ -509,8 +494,18 @@ func (s *Server) testConnection(r *http.Request, conn *model.ProviderConnection,
 		}
 	}
 	var bodyBytes []byte
-	if !strings.Contains(resp.Header.Get("Content-Type"), "text/event-stream") || resp.StatusCode < 200 || resp.StatusCode >= 300 {
+	if !isSSE || resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		bodyBytes, _ = io.ReadAll(io.LimitReader(resp.Body, 4096))
+	}
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 && !isSSE {
+		if ok, errMsg := checkTestEnvelopeOK(resp.StatusCode, bodyBytes); !ok {
+			conn.Data.TestStatus = "error"
+			conn.Data.LastError = errMsg
+			if conn.ID != "" {
+				s.DB.UpdateConnectionHealth(conn.ID, conn.Data)
+			}
+			return testResult{OK: false, Latency: latency.String(), LatencyMS: latency.Milliseconds(), Code: resp.StatusCode, Error: errMsg}
+		}
 	}
 
 	if conn.Provider == "opencode" || conn.Provider == "opencode-go" {
@@ -558,6 +553,26 @@ func (s *Server) testConnection(r *http.Request, conn *model.ProviderConnection,
 		s.DB.UpdateConnectionHealth(conn.ID, conn.Data)
 	}
 	return testResult{OK: false, Latency: latency.String(), LatencyMS: latency.Milliseconds(), Code: resp.StatusCode, Error: errMsg}
+}
+
+func prepareProbeRequest(r *http.Request, conn *model.ProviderConnection, providerInfo provider.ProviderInfo, chatModel string) (*http.Request, error) {
+	rawBody, _ := json.Marshal(map[string]any{
+		"model":      chatModel,
+		"max_tokens": 16,
+		"stream":     true,
+		"messages":   []any{map[string]any{"role": "user", "content": "Hi"}},
+	})
+	prep, _, err := provider.PrepareUpstreamRequest(
+		r.Context(),
+		provider.ExecutionRequest{Model: chatModel, RawBody: rawBody, Stream: true},
+		provider.ExecutionCandidate{
+			Connection:   conn,
+			ModelInfo:    model.ModelInfo{Provider: conn.Provider, Model: chatModel},
+			ProviderInfo: providerInfo,
+		},
+		nil,
+	)
+	return prep, err
 }
 
 // testMediaConnection tests connectivity and credentials for a media provider.

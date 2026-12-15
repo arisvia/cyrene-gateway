@@ -346,14 +346,17 @@ func codebuddyCheckinURL(c QuotaCredentials, path string) string {
 func codebuddyCheckinHeaders(token, providerID string) map[string]string {
 	h := bearer(token)
 	ideType := "CLI"
+	domain := "copilot.tencent.com"
 	if providerID == "codebuddy" {
 		ideType = "IDE"
+		domain = "www.codebuddy.ai"
 	}
 	h["Content-Type"] = "application/json"
 	h["User-Agent"] = provider.CodebuddyUserAgent(providerID)
 	h["X-Product"] = "SaaS"
 	h["X-IDE-Type"] = ideType
 	h["X-IDE-Name"] = ideType
+	h["X-Domain"] = domain
 	h["x-requested-with"] = "XMLHttpRequest"
 	h["x-codebuddy-request"] = "1"
 	return h

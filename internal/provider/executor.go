@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/arisvia/cyrene-gateway/internal/loopguard"
@@ -422,18 +423,33 @@ func envNonNegativeInt(key string, fallback int) int {
 }
 
 type codebuddyExtraRule struct {
-	find    string
+	re      *regexp.Regexp
 	replace string
+}
+
+var codebuddyExtraRulesCache struct {
+	mu    sync.RWMutex
+	raw   string
+	rules []codebuddyExtraRule
 }
 
 // codebuddyExtraRules parses CYRENE_CODEBUDDY_EXTRA_RULES per request (restart-free
 // WAF hot-patch): semicolon or newline separated "find=>replace" pairs; a bare "find"
 // replaces with codebuddyNeutralSpan. Matching is case-insensitive literal (no regex).
+// Compiled rules are cached by the raw env string to avoid per-request regex compilation.
 func codebuddyExtraRules() []codebuddyExtraRule {
 	raw := strings.TrimSpace(os.Getenv(codebuddyExtraRulesEnv))
 	if raw == "" {
 		return nil
 	}
+	codebuddyExtraRulesCache.mu.RLock()
+	if codebuddyExtraRulesCache.raw == raw {
+		cached := codebuddyExtraRulesCache.rules
+		codebuddyExtraRulesCache.mu.RUnlock()
+		return cached
+	}
+	codebuddyExtraRulesCache.mu.RUnlock()
+
 	var rules []codebuddyExtraRule
 	for _, part := range strings.FieldsFunc(raw, func(r rune) bool { return r == ';' || r == '\n' || r == '\r' }) {
 		entry := strings.TrimSpace(part)
@@ -450,8 +466,16 @@ func codebuddyExtraRules() []codebuddyExtraRule {
 		} else {
 			repl = strings.TrimSpace(repl)
 		}
-		rules = append(rules, codebuddyExtraRule{find: find, replace: repl})
+		rules = append(rules, codebuddyExtraRule{
+			re:      regexp.MustCompile("(?i)" + regexp.QuoteMeta(find)),
+			replace: repl,
+		})
 	}
+
+	codebuddyExtraRulesCache.mu.Lock()
+	codebuddyExtraRulesCache.raw = raw
+	codebuddyExtraRulesCache.rules = rules
+	codebuddyExtraRulesCache.mu.Unlock()
 	return rules
 }
 
@@ -463,13 +487,15 @@ func applyCodebuddyExtraRules(text string) (string, bool) {
 	out := text
 	changed := false
 	for _, r := range rules {
-		re := regexp.MustCompile("(?i)" + regexp.QuoteMeta(r.find))
-		if re.MatchString(out) {
-			out = re.ReplaceAllStringFunc(out, func(string) string {
+		if r.re.MatchString(out) {
+			out = r.re.ReplaceAllStringFunc(out, func(string) string {
 				return r.replace
 			})
 			changed = true
 		}
+	}
+	if changed {
+		out = codebuddyNeutralCollapse.ReplaceAllString(out, codebuddyNeutralSpan)
 	}
 	return out, changed
 }

@@ -330,12 +330,28 @@ func IsQuotaOrRateLimitCooldown(conn *model.ProviderConnection) bool {
 	if conn == nil || !IsAccountUnavailable(conn.Data.RateLimitedUntil) || IsTOSSuspended(conn) {
 		return false
 	}
-	if conn.Data.BackoffLevel > 0 {
-		return true
+	// CodeBuddy 11128 WAF/channel rejections use exponential backoff, not quota exhaustion;
+	// a healthy quota read must never wipe an active WAF backoff.
+	if signals := upstreamErrorSignals(conn.Data.LastError); signals["11128"] {
+		return false
 	}
+	lowerErr := strings.ToLower(conn.Data.LastError)
 	// Status 0 evaluates only structured codes and text rules so auth/4xx prose isn't misclassified.
 	res := CheckFallbackError(0, conn.Data.LastError, 0)
-	return res.Cooldown == CooldownQuota || res.NewBackoffLevel > 0 || res.IsModelSaturation
+	if res.Cooldown == CooldownQuota || res.NewBackoffLevel > 0 || res.IsModelSaturation {
+		return true
+	}
+	if res.Cooldown == CooldownLong || res.Cooldown == CooldownTOS {
+		return false
+	}
+	if strings.Contains(lowerErr, "http 401") ||
+		strings.Contains(lowerErr, "http 402") ||
+		strings.Contains(lowerErr, "http 403") ||
+		strings.Contains(lowerErr, "unauthorized") ||
+		strings.Contains(lowerErr, "invalid api key") {
+		return false
+	}
+	return conn.Data.BackoffLevel > 0
 }
 
 // IsModelLockActive checks if a model-specific or account-wide lock is still active.
@@ -565,6 +581,8 @@ func ApplyErrorState(conn *model.ProviderConnection, status int, errorText strin
 	}
 	if result.NewBackoffLevel > 0 {
 		conn.Data.BackoffLevel = result.NewBackoffLevel
+	} else if result.Cooldown > 0 {
+		conn.Data.BackoffLevel = 0
 	}
 	conn.Data.LastError = errorText
 	conn.Data.TestStatus = "error"

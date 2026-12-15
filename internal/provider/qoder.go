@@ -35,8 +35,9 @@ const (
 	QoderCnChatURL  = "https://gateway.qoder.com.cn/algo/api/v2/service/pro/sse/agent_chat_generation?FetchKeys=llm_model_result&AgentId=agent_common&Encode=1"
 	QoderCnLoginURL = "https://qoder.com.cn/device/selectAccounts"
 
-	// Cosy-Version and the chat/quota/PAT User-Agent must name ONE client version, or the
-	// account looks like two installs sharing a token.
+	// QoderIDEVersion is the COSY protocol version sent in Cosy-Version across signed
+	// chat, model list, quota, campaign, and PAT exchange calls (distinct from the npm
+	// @qoder-ai/qodercli version tracked by QoderCLIUserAgent).
 	QoderIDEVersion = "1.26.0"
 	// QoderCosyVersionHeader carries QoderIDEVersion on every signed call.
 	QoderCosyVersionHeader = "Cosy-Version"

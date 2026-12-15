@@ -183,7 +183,9 @@ func (s *Server) reconcileQuotaRecovery(conn *model.ProviderConnection, res usag
 		for _, key := range lockKeys {
 			modelID := strings.TrimPrefix(key, "modelLock_")
 			unlock := false
-			if q, ok := res.Quotas[modelID]; ok {
+			if modelID == "__all" {
+				unlock = allHeadroom
+			} else if q, ok := res.Quotas[modelID]; ok {
 				unlock = quotaHasHeadroom(q)
 			} else if poolReset := antigravityQuotaPoolID(catalogModels, modelID); poolReset != "" {
 				if has, known := resetHeadroom[poolReset]; known {
@@ -196,18 +198,19 @@ func (s *Server) reconcileQuotaRecovery(conn *model.ProviderConnection, res usag
 			}
 			if unlock {
 				unlockPatch[key] = nil
-				delete(conn.Data.ProviderSpecificData, key)
 			}
 		}
 	} else {
 		unlockPatch = provider.ModelLockRemovalPatch(conn.Data.ProviderSpecificData)
-		provider.ClearModelLocks(conn)
 	}
 
 	releasedLocks := 0
 	if len(unlockPatch) > 0 {
 		if err := s.DB.UpdateConnectionProviderData(conn.ID, unlockPatch); err == nil {
 			releasedLocks = len(unlockPatch)
+			for key := range unlockPatch {
+				delete(conn.Data.ProviderSpecificData, key)
+			}
 		}
 	}
 	if releasedCooldown || releasedLocks > 0 {
