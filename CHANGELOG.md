@@ -2,6 +2,19 @@
 
 所有显著变更记录于此。格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本遵循[语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.16.1] - 2026-12-15
+
+### Fixed
+- **CodeBuddy (CN / Intl) 上下游指纹与探活对齐**：补齐 CodeBuddy CN 流式会话关联请求头（`X-Conversation-Request-ID` / `X-Conversation-Message-ID` / `X-Root-Request-ID` / `X-Request-ID`）、账单与每日签到接口的 `X-Domain`，以及 CodeBuddy Intl `/v3/config` 目录探活的 CLI 请求头；`testConnection` 与 `handleTestModel` 统一复用 `PrepareUpstreamRequest`，修复上游探活返回 `HTTP 400`。
+- **Antigravity 提示词脱敏、探针与配额恢复**：增强系统提示词中第三方 Agent 标识与 RFC 2119 术语的脱敏规则；连接探针对齐 `streamGenerateContent?alt=sse`、`resolveAntigravityModel` 与流内错误帧检查；配额恢复时正确自动释放池级与全模型冷却锁（`modelLock___all`），并仅在持久化成功后更新内存状态。
+- **Qoder 与通用模型测试 SSE 解析加固**：修复 Qoder 单模型测试遇到 SSE 元数据行或排队控制帧时过早中断的问题，忽略 2xx JSON 响应中的假值 `error` 字段，并对错误摘要做 UTF-8 安全截断与 HTML `<title>` 提取。
+- **冷却状态与退避分类修正**：非退避类冷却重置 `BackoffLevel`，并防止 CodeBuddy `11128` WAF 退避与鉴权/封禁错误被误判为配额限流。
+- **启动参数与路径展开**：`-data-dir` 与 `-dashboard` 均支持 `~` 家目录展开，并对齐 README 命令行参数说明。
+
+### Changed
+- **CodeBuddy 扩展脱敏规则缓存**：按环境变量原值缓存 `CYRENE_CODEBUDDY_EXTRA_RULES` 编译结果并折叠相邻中性词，避免每次请求重复编译正则。
+- **文档更新**：为 README 添加项目横幅图。
+
 ## [1.16.0] - 2026-12-10
 
 ### Added
