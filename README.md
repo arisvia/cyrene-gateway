@@ -1,3 +1,5 @@
+![Cyrene Gateway](docs/assets/banner.jpg)
+
 # Cyrene Gateway
 
 自托管的 **LLM API 网关**：将 OpenAI、Anthropic、Gemini、GitHub Copilot、Qoder 等多家提供商统一收敛到 OpenAI / Anthropic 兼容协议，内置连接池、故障回退、配额冷却、用量统计与管理面板。
