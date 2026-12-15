@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 )
 
 type Config struct {
@@ -28,12 +29,25 @@ func Load() *Config {
 
 	home, _ := os.UserHomeDir()
 	defaultDir := filepath.Join(home, ".cyrene-gateway")
+	cfg.DataDir = expandHomeDir(strings.TrimSpace(cfg.DataDir))
 	if cfg.DataDir == "" {
 		cfg.DataDir = defaultDir
 	}
 	cfg.DBPath = filepath.Join(cfg.DataDir, "data.sqlite")
 
 	return cfg
+}
+
+func expandHomeDir(p string) string {
+	if p == "~" || strings.HasPrefix(p, "~/") || strings.HasPrefix(p, `~\`) {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			if p == "~" {
+				return home
+			}
+			return filepath.Join(home, p[2:])
+		}
+	}
+	return p
 }
 
 func registerFlags(fs *flag.FlagSet, cfg *Config) {

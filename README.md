@@ -31,11 +31,13 @@ go build -o cyrene-gateway ./cmd/gateway
 | `-host` | `CYRENE_HOST` | `0.0.0.0` | 监听地址 |
 | `-port` | `CYRENE_PORT` | `20128` | 监听端口 |
 | `-data-dir` | `CYRENE_DATA_DIR` | `~/.cyrene-gateway` | 数据目录（SQLite 与密钥） |
-| `-secret` | `CYRENE_SECRET` | 空 | 面板密码（空则首启自动生成） |
+| `-secret` | `CYRENE_SECRET` | 空 | HMAC 主密钥（空则首启生成并落盘） |
+| `-admin-password` | `CYRENE_ADMIN_PASSWORD` | 空 | 初始管理密码覆盖（空则首启自动生成） |
 | `-dashboard` | `CYRENE_DASHBOARD` | 空 | 本地面板目录（前端调试用） |
 | `-panel-url` | `CYRENE_PANEL_URL` | 空 | 面板更新包 URL |
 | `-allow-private-networks` | `CYRENE_ALLOW_PRIVATE_NETWORKS` | `false` | 允许出站访问私网（仅本地测试） |
 | `-v`, `-version` | - | `false` | 打印版本并退出 |
+| `-h`, `-help` | - | `false` | 显示帮助信息 |
 
 ## 开发
 
