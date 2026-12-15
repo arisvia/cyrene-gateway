@@ -176,6 +176,7 @@ func (s *Server) handleConnectionUsage(w http.ResponseWriter, r *http.Request) {
 	// drain the soonest-expiring ones first. This fetch is the only place the
 	// real reset dates exist, hence persisting here rather than per request.
 	s.persistQuotaDeadline(conn, res)
+	s.reconcileQuotaRecovery(conn, res)
 
 	writeJSON(w, http.StatusOK, res)
 }

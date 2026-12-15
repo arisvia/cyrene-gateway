@@ -674,9 +674,18 @@ var antigravityRFCGlossary = regexp.MustCompile(
 var antigravityAliasRewrite = regexp.MustCompile(
 	"`NEVER`\\s*=\\s*`MUST NOT`;\\s*`AVOID`\\s*=\\s*`SHOULD NOT`\\.?")
 
+// antigravityThirdPartyAgentRegex matches third-party agent identity strings
+// (Hermes / OpenClaw) that trigger Cloud Code Assist's content-screen false 429
+// even on quota-healthy accounts.
+var antigravityThirdPartyAgentRegex = regexp.MustCompile(
+	`(?i)\byou are\s+(?:hermes(?:\s+agent)?|openclaw)\b|\bhermes\s+agent\b|\bopenclaw\b`)
+
 // sanitizeAntigravitySystemPrompt rewrites content-screen trigger surface forms while
-// preserving RFC 2119 semantics; only systemInstruction is touched, user messages never.
+// preserving semantics; only systemInstruction is touched, user messages never.
 func sanitizeAntigravitySystemPrompt(parts []map[string]any) []map[string]any {
+	if len(parts) == 0 {
+		return parts
+	}
 	for i, part := range parts {
 		text, ok := part["text"].(string)
 		if !ok || text == "" {
@@ -686,6 +695,12 @@ func sanitizeAntigravitySystemPrompt(parts []map[string]any) []map[string]any {
 			"Use RFC 2119 meanings for requirements (MUST, REQUIRED), recommendations (SHOULD, RECOMMENDED), and permissions (MAY, OPTIONAL).")
 		sanitized = antigravityAliasRewrite.ReplaceAllString(sanitized,
 			"NEVER means MUST NOT; AVOID means SHOULD NOT.")
+		sanitized = antigravityThirdPartyAgentRegex.ReplaceAllStringFunc(sanitized, func(hit string) string {
+			if strings.HasPrefix(strings.ToLower(hit), "you are") {
+				return "You are a helpful AI assistant"
+			}
+			return "AI assistant"
+		})
 		if sanitized != text {
 			parts[i] = map[string]any{"text": sanitized}
 		}

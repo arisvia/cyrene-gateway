@@ -565,3 +565,56 @@ func TestCheckFallbackErrorNumericStatusMsgAndEmptyPricingURL(t *testing.T) {
 		t.Fatalf("empty pricingUrl must not trigger 15m CooldownQuota, got %+v", resEmptyPricing)
 	}
 }
+
+func TestCheckFallbackError_Codebuddy11128(t *testing.T) {
+	// Missing system message is a request-shape bug: do not cool down or fail over.
+	shape := CheckFallbackError(400, `{"code":11128,"msg":"first message is not system prompt"}`, 0)
+	if shape.ShouldFallback || shape.Cooldown != 0 {
+		t.Fatalf("11128 missing system prompt must stay non-fallback/0 cooldown, got %+v", shape)
+	}
+
+	// WAF/channel rejection must back off exponentially and allow account failover.
+	waf := CheckFallbackError(400, `{"code":11128,"msg":"request illegal"}`, 0)
+	if !waf.ShouldFallback || waf.NewBackoffLevel != 1 || waf.Cooldown != 2*time.Second {
+		t.Fatalf("11128 WAF rejection expected backoff level 1 (2s) + fallback, got %+v", waf)
+	}
+	waf2 := CheckFallbackError(400, `{"code":11128,"msg":"request illegal"}`, waf.NewBackoffLevel)
+	if waf2.NewBackoffLevel != 2 || waf2.Cooldown != 4*time.Second {
+		t.Fatalf("11128 WAF backoff must escalate, got %+v", waf2)
+	}
+}
+
+func TestIsQuotaOrRateLimitCooldown(t *testing.T) {
+	future := time.Now().Add(10 * time.Minute).UTC().Format(time.RFC3339)
+
+	quotaConn := &model.ProviderConnection{
+		Data: model.ConnectionData{
+			RateLimitedUntil: future,
+			LastError:        `{"error":{"status":"RESOURCE_EXHAUSTED","message":"quota exceeded"}}`,
+		},
+	}
+	if !IsQuotaOrRateLimitCooldown(quotaConn) {
+		t.Error("expected quota exhaustion cooldown to be recoverable")
+	}
+
+	backoffConn := &model.ProviderConnection{
+		Data: model.ConnectionData{RateLimitedUntil: future, BackoffLevel: 2, LastError: "HTTP 429"},
+	}
+	if !IsQuotaOrRateLimitCooldown(backoffConn) {
+		t.Error("expected 429 backoff cooldown to be recoverable")
+	}
+
+	tosConn := &model.ProviderConnection{
+		Data: model.ConnectionData{RateLimitedUntil: future, BackoffLevel: 1, LastError: "TOS_VIOLATION suspended"},
+	}
+	if IsQuotaOrRateLimitCooldown(tosConn) || !IsTOSSuspended(tosConn) {
+		t.Error("TOS suspension must never be classified as a recoverable quota cooldown")
+	}
+
+	authConn := &model.ProviderConnection{
+		Data: model.ConnectionData{RateLimitedUntil: future, LastError: "HTTP 401: invalid api key"},
+	}
+	if IsQuotaOrRateLimitCooldown(authConn) {
+		t.Error("auth failure must not be classified as a recoverable quota cooldown")
+	}
+}

@@ -2,8 +2,11 @@ package handler
 
 import (
 	"context"
+	"log/slog"
+	"strings"
 	"time"
 
+	"github.com/arisvia/cyrene-gateway/internal/model"
 	"github.com/arisvia/cyrene-gateway/internal/provider"
 	"github.com/arisvia/cyrene-gateway/internal/usage"
 )
@@ -83,6 +86,7 @@ func (s *Server) syncAllQuotaDeadlines(ctx context.Context) {
 			BaseURL:      conn.Data.BaseURL,
 		})
 		s.persistQuotaDeadline(conn, res)
+		s.reconcileQuotaRecovery(conn, res)
 	}
 }
 
@@ -107,4 +111,111 @@ func quotaBucketsOf(res usage.QuotaResult) []provider.QuotaBucket {
 		})
 	}
 	return buckets
+}
+
+// reconcileQuotaRecovery releases active 429/quota cooldowns and eligible model locks as
+// soon as a fresh upstream quota read proves headroom is back, avoiding stale 15-minute
+// parks after a reset. TOS suspensions and non-quota auth errors are never cleared.
+func (s *Server) reconcileQuotaRecovery(conn *model.ProviderConnection, res usage.QuotaResult) {
+	if conn == nil || s.DB == nil || len(res.Quotas) == 0 || provider.IsTOSSuspended(conn) {
+		return
+	}
+
+	quotaHasHeadroom := func(q usage.Quota) bool {
+		if q.Unlimited || q.Remaining > 0 || q.RemainingPercentage > 0 {
+			return true
+		}
+		return q.Total > 0 && q.Total > q.Used
+	}
+
+	anyHeadroom := false
+	allHeadroom := true
+	resetHeadroom := make(map[string]bool, len(res.Quotas))
+	for _, q := range res.Quotas {
+		has := quotaHasHeadroom(q)
+		if has {
+			anyHeadroom = true
+		} else {
+			allHeadroom = false
+		}
+		if q.ResetAt != "" {
+			resetHeadroom[q.ResetAt] = resetHeadroom[q.ResetAt] || has
+		}
+	}
+	if !anyHeadroom {
+		return
+	}
+
+	releasedCooldown := false
+	if provider.IsQuotaOrRateLimitCooldown(conn) {
+		provider.ResetAccountState(conn)
+		if err := s.DB.UpdateConnectionHealth(conn.ID, conn.Data); err == nil {
+			releasedCooldown = true
+		}
+	}
+
+	lockKeys := provider.ModelLockKeys(conn.Data.ProviderSpecificData)
+	if len(lockKeys) == 0 {
+		if releasedCooldown {
+			slog.Info("Released rate-limit/quota cooldown after fresh quota confirmed headroom",
+				slog.String("provider", conn.Provider), slog.String("connection", conn.ID))
+		}
+		return
+	}
+
+	// Qoder model locks track plan refusals or queue parks, which can coexist with free
+	// account credits; do not clear them on a generic quota read.
+	if provider.IsQoder(conn.Provider) {
+		if releasedCooldown {
+			slog.Info("Released rate-limit/quota cooldown after fresh quota confirmed headroom",
+				slog.String("provider", conn.Provider), slog.String("connection", conn.ID))
+		}
+		return
+	}
+
+	var unlockPatch map[string]any
+	if strings.HasPrefix(conn.Provider, "antigravity") {
+		// Antigravity has independent per-pool windows: unlock a model only when its own
+		// bucket (direct id or shared reset instant) shows headroom, or when every pool
+		// on the account has headroom.
+		catalogModels := s.getAntigravityAvailableModels()
+		unlockPatch = make(map[string]any)
+		for _, key := range lockKeys {
+			modelID := strings.TrimPrefix(key, "modelLock_")
+			unlock := false
+			if q, ok := res.Quotas[modelID]; ok {
+				unlock = quotaHasHeadroom(q)
+			} else if poolReset := antigravityQuotaPoolID(catalogModels, modelID); poolReset != "" {
+				if has, known := resetHeadroom[poolReset]; known {
+					unlock = has
+				} else {
+					unlock = allHeadroom
+				}
+			} else {
+				unlock = allHeadroom
+			}
+			if unlock {
+				unlockPatch[key] = nil
+				delete(conn.Data.ProviderSpecificData, key)
+			}
+		}
+	} else {
+		unlockPatch = provider.ModelLockRemovalPatch(conn.Data.ProviderSpecificData)
+		provider.ClearModelLocks(conn)
+	}
+
+	releasedLocks := 0
+	if len(unlockPatch) > 0 {
+		if err := s.DB.UpdateConnectionProviderData(conn.ID, unlockPatch); err == nil {
+			releasedLocks = len(unlockPatch)
+		}
+	}
+	if releasedCooldown || releasedLocks > 0 {
+		slog.Info("Released quota locks after fresh quota confirmed headroom",
+			slog.String("provider", conn.Provider),
+			slog.String("connection", conn.ID),
+			slog.Bool("cooldownCleared", releasedCooldown),
+			slog.Int("modelLocksCleared", releasedLocks),
+		)
+	}
 }

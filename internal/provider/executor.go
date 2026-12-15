@@ -369,7 +369,7 @@ func ExecuteAttempt(
 // deviation: each literal space widened to \s because messageContentText joins typed
 // blocks with "\n"; spans stay line-bound (no (?s)) so a greedy cross-line match cannot
 // delete whole paragraphs of the caller's prompt.
-var agentSystemPromptRegex = regexp.MustCompile(`(?i)you are\s+claude\s+code|claude.?code.+official.+cli|anthropic.+official.+cli|anxthxropic.+official.+cli|you are\s+(?:cursor|windsurf|cline|aider|continue|copilot|cody)|you are\s+an?\s+(?:ai\s+)?(?:coding\s+|code\s+)?agent|cc_entrypoint\s*=\s*(?:cli|vscode|jetbrains|gui)|claude.?code.+issues|give feedback.+claude.?code|you are\s+.{0,30}(?:powerful\s+)?ai\s+agent|orchestration capabilities|OhMyOpenCode|<agent-identity>|<Role>|<Behavior_Instructions>`)
+var agentSystemPromptRegex = regexp.MustCompile(`(?i)you are\s+claude\s+code|claude.?code.+official.+cli|anthropic.+official.+cli|anxthxropic.+official.+cli|you are\s+(?:cursor|windsurf|cline|aider|continue|copilot|cody|opencode|codex|roocode|roo\s+code|kilo\s+code)|you are\s+deepseek\s+harness|deepseek.?harness.+cli|main\s+branch\s*\(you\s+will\s+usually\s+use\s+this\s+for\s+prs\)|you are\s+an?\s+(?:ai\s+)?(?:coding\s+|code\s+)?agent|cc_entrypoint\s*=\s*(?:cli|vscode|jetbrains|gui)|claude.?code.+issues|give feedback.+claude.?code|you are\s+.{0,30}(?:powerful\s+)?ai\s+agent|orchestration capabilities|OhMyOpenCode|<agent-identity>|<Role>|<Behavior_Instructions>`)
 
 // codebuddyNeutralSpan is a noun phrase, not a sentence: it is spliced mid-clause and
 // duplicates collapse below.
@@ -392,6 +392,7 @@ const (
 	// Rule labels reach the panel's live log view, so a rewritten prompt is explainable
 	// from the UI alone.
 	codebuddyRuleIdentityMarker = "coding-agent identity marker"
+	codebuddyRuleExtraRule      = "extra rule (CYRENE_CODEBUDDY_EXTRA_RULES)"
 	codebuddyRuleTooLongFormat  = "%d chars > %d limit (raise CYRENE_CODEBUDDY_CN_MAX_SYSTEM_LEN)"
 	// The two ways instruction text bypasses the message array: top-level
 	// system/instructions fields, and text-less system content.
@@ -401,6 +402,8 @@ const (
 	// CN-only length catch-all: the marker regex cannot know the next agent, so over-long
 	// prompts count as agent files; Intl has no such gate.
 	codebuddyCNDefaultMaxSystemLen = 2000
+
+	codebuddyExtraRulesEnv = "CYRENE_CODEBUDDY_EXTRA_RULES"
 )
 
 // codebuddyCNMaxSystemLen resolves per request for restart-free override (heuristic
@@ -416,6 +419,59 @@ func envNonNegativeInt(key string, fallback int) int {
 		return v
 	}
 	return fallback
+}
+
+type codebuddyExtraRule struct {
+	find    string
+	replace string
+}
+
+// codebuddyExtraRules parses CYRENE_CODEBUDDY_EXTRA_RULES per request (restart-free
+// WAF hot-patch): semicolon or newline separated "find=>replace" pairs; a bare "find"
+// replaces with codebuddyNeutralSpan. Matching is case-insensitive literal (no regex).
+func codebuddyExtraRules() []codebuddyExtraRule {
+	raw := strings.TrimSpace(os.Getenv(codebuddyExtraRulesEnv))
+	if raw == "" {
+		return nil
+	}
+	var rules []codebuddyExtraRule
+	for _, part := range strings.FieldsFunc(raw, func(r rune) bool { return r == ';' || r == '\n' || r == '\r' }) {
+		entry := strings.TrimSpace(part)
+		if entry == "" {
+			continue
+		}
+		find, repl, hasSep := strings.Cut(entry, "=>")
+		find = strings.TrimSpace(find)
+		if find == "" {
+			continue
+		}
+		if !hasSep {
+			repl = codebuddyNeutralSpan
+		} else {
+			repl = strings.TrimSpace(repl)
+		}
+		rules = append(rules, codebuddyExtraRule{find: find, replace: repl})
+	}
+	return rules
+}
+
+func applyCodebuddyExtraRules(text string) (string, bool) {
+	rules := codebuddyExtraRules()
+	if len(rules) == 0 || text == "" {
+		return text, false
+	}
+	out := text
+	changed := false
+	for _, r := range rules {
+		re := regexp.MustCompile("(?i)" + regexp.QuoteMeta(r.find))
+		if re.MatchString(out) {
+			out = re.ReplaceAllStringFunc(out, func(string) string {
+				return r.replace
+			})
+			changed = true
+		}
+	}
+	return out, changed
 }
 
 // neutralizeCodebuddySystem rewrites agent-identity system content (the WAF trigger is
@@ -439,10 +495,22 @@ func neutralizeCodebuddySystem(content any, maxLen int) (any, string) {
 				fmt.Sprintf(codebuddyRuleTooLongFormat, n, maxLen)
 		}
 	}
-	if !agentSystemPromptRegex.MatchString(text) {
+	updated := text
+	rule := ""
+	if agentSystemPromptRegex.MatchString(updated) {
+		updated = neutralizeCodebuddyText(updated)
+		rule = codebuddyRuleIdentityMarker
+	}
+	if extra, hit := applyCodebuddyExtraRules(updated); hit {
+		updated = extra
+		if rule == "" {
+			rule = codebuddyRuleExtraRule
+		}
+	}
+	if rule == "" {
 		return content, ""
 	}
-	return reshapeCodebuddySystem(content, neutralizeCodebuddyText(text)), codebuddyRuleIdentityMarker
+	return reshapeCodebuddySystem(content, updated), rule
 }
 
 // neutralizeCodebuddyText rewrites only matched spans, keeping the rest byte-for-byte
@@ -526,11 +594,23 @@ func sanitizeCodebuddyRequest(providerID string, bodyMap map[string]any) {
 func neutralizeCodebuddyStrayFields(bodyMap map[string]any, rewrites codebuddyRewrites) {
 	for _, key := range []string{"system", "instructions"} {
 		text, ok := bodyMap[key].(string)
-		if !ok || text == "" || !agentSystemPromptRegex.MatchString(text) {
+		if !ok || text == "" {
 			continue
 		}
-		bodyMap[key] = neutralizeCodebuddyText(text)
-		rewrites.add(codebuddyRuleStrayField)
+		updated := text
+		hit := false
+		if agentSystemPromptRegex.MatchString(updated) {
+			updated = neutralizeCodebuddyText(updated)
+			hit = true
+		}
+		if extra, extraHit := applyCodebuddyExtraRules(updated); extraHit {
+			updated = extra
+			hit = true
+		}
+		if hit {
+			bodyMap[key] = updated
+			rewrites.add(codebuddyRuleStrayField)
+		}
 	}
 }
 
@@ -618,6 +698,10 @@ func codebuddyIntlMessages(rawMsgs []any, rewrites codebuddyRewrites) []any {
 			if agentSystemPromptRegex.MatchString(text) {
 				text = neutralizeCodebuddyText(text)
 				rewrites.add(codebuddyRuleIdentityMarker)
+			}
+			if extra, hit := applyCodebuddyExtraRules(text); hit {
+				text = extra
+				rewrites.add(codebuddyRuleExtraRule)
 			}
 			prompts = append(prompts, text)
 			continue
@@ -784,6 +868,10 @@ func stableNamespaceUUID(key string) string {
 		h[0:4], h[4:6], h[6:8], h[8:10], h[10:16])
 }
 
+func newCodebuddyHexID() string {
+	return strings.ReplaceAll(uuid.NewString(), "-", "")
+}
+
 func applyCodebuddyConversationHeaders(req *http.Request, bodyMap map[string]any) {
 	// Upstream tagging accepts the first user message as a last resort; routing affinity
 	// deliberately does not, so similar openings of unrelated chats never share an
@@ -802,10 +890,20 @@ func applyCodebuddyConversationHeaders(req *http.Request, bodyMap map[string]any
 		}
 		req.Header.Set("X-Conversation-ID", convID)
 	}
-	if req.Header.Get("X-Conversation-Request-ID") == "" {
-		req.Header.Set("X-Conversation-Request-ID", uuid.New().String())
+	reqID := req.Header.Get("X-Conversation-Request-ID")
+	if reqID == "" {
+		reqID = newCodebuddyHexID()
+		req.Header.Set("X-Conversation-Request-ID", reqID)
 	}
-	if req.Header.Get("X-Conversation-Message-ID") == "" {
-		req.Header.Set("X-Conversation-Message-ID", uuid.New().String())
+	msgID := req.Header.Get("X-Conversation-Message-ID")
+	if msgID == "" {
+		msgID = newCodebuddyHexID()
+		req.Header.Set("X-Conversation-Message-ID", msgID)
+	}
+	if req.Header.Get("X-Request-ID") == "" {
+		req.Header.Set("X-Request-ID", msgID)
+	}
+	if req.Header.Get("X-Root-Request-ID") == "" {
+		req.Header.Set("X-Root-Request-ID", reqID)
 	}
 }

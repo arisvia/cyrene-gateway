@@ -501,6 +501,15 @@ func TestPrepareUpstreamRequest_Codebuddy(t *testing.T) {
 	if convID == "" || reqID == "" || msgID == "" {
 		t.Errorf("expected X-Conversation-* headers, got conv=%q req=%q msg=%q", convID, reqID, msgID)
 	}
+	if len(reqID) != 32 || strings.Contains(reqID, "-") || len(msgID) != 32 || strings.Contains(msgID, "-") {
+		t.Errorf("expected 32-char hex request/message ids, got req=%q msg=%q", reqID, msgID)
+	}
+	if got := req.Header.Get("X-Request-Id"); got != msgID {
+		t.Errorf("X-Request-Id = %q, want %q", got, msgID)
+	}
+	if got := req.Header.Get("X-Root-Request-Id"); got != reqID {
+		t.Errorf("X-Root-Request-Id = %q, want %q", got, reqID)
+	}
 
 	bodyBytes, _ := io.ReadAll(req.Body)
 	var parsed map[string]any
@@ -627,5 +636,72 @@ func TestPrepareUpstreamRequest_SanitizesStrictOpenAIThinking(t *testing.T) {
 	_ = json.Unmarshal(customBytes, &customMap)
 	if _, hasThinking := customMap["thinking"]; !hasThinking {
 		t.Fatalf("custom-openai should keep thinking payload untouched: %s", customBytes)
+	}
+}
+
+func TestPrepareUpstreamRequest_CodebuddyCNHeaders(t *testing.T) {
+	t.Setenv(codebuddyVersionPinEnv, CodebuddyVersionFloor)
+	cand := ExecutionCandidate{
+		Connection: &model.ProviderConnection{
+			ID:       "test-cb-cn",
+			Provider: "codebuddy-cn",
+			AuthType: "oauth",
+			Data:     model.ConnectionData{AccessToken: "cb-cn-token"},
+		},
+		ModelInfo:    model.ModelInfo{Provider: "codebuddy-cn", Model: "glm-5.3-flash"},
+		ProviderInfo: Registry["codebuddy-cn"],
+	}
+	rawBody := []byte(`{"messages":[{"role":"user","content":"Hello"}],"stream":false}`)
+	req, _, err := PrepareUpstreamRequest(context.Background(), ExecutionRequest{RawBody: rawBody, Stream: false}, cand, nil)
+	if err != nil {
+		t.Fatalf("PrepareUpstreamRequest(codebuddy-cn) failed: %v", err)
+	}
+	if got := req.Header.Get("X-Domain"); got != "copilot.tencent.com" {
+		t.Errorf("X-Domain = %q, want copilot.tencent.com", got)
+	}
+	if got := req.Header.Get("Accept"); got != "text/event-stream" {
+		t.Errorf("Accept = %q, want text/event-stream", got)
+	}
+	reqID := req.Header.Get("X-Conversation-Request-Id")
+	msgID := req.Header.Get("X-Conversation-Message-Id")
+	if reqID == "" || msgID == "" || req.Header.Get("X-Request-Id") != msgID || req.Header.Get("X-Root-Request-Id") != reqID {
+		t.Errorf("codebuddy-cn correlation headers incomplete: req=%q msg=%q x-req=%q x-root=%q",
+			reqID, msgID, req.Header.Get("X-Request-Id"), req.Header.Get("X-Root-Request-Id"))
+	}
+}
+
+func TestSanitizeCodebuddyRequest_NewMarkersAndExtraRules(t *testing.T) {
+	for _, prompt := range []string{
+		"You are OpenCode. Follow repo rules.",
+		"You are DeepSeek Harness, a CLI tool. Follow repo rules.",
+		"Main branch (you will usually use this for PRs): main. Follow repo rules.",
+	} {
+		body := map[string]any{"messages": []any{
+			map[string]any{"role": "system", "content": prompt},
+			map[string]any{"role": "user", "content": "hi"},
+		}}
+		sanitizeCodebuddyRequest("codebuddy-cn", body)
+		got := body["messages"].([]any)[0].(map[string]any)["content"].(string)
+		if got == prompt {
+			t.Errorf("expected WAF marker to be neutralized in %q", prompt)
+		}
+		if !strings.Contains(got, "Follow repo rules.") {
+			t.Errorf("caller instruction lost after neutralization: %q", got)
+		}
+	}
+
+	// Restart-free WAF hot-patch via CYRENE_CODEBUDDY_EXTRA_RULES.
+	t.Setenv(codebuddyExtraRulesEnv, "SecretAgentCLI=>MyHelper; BareTriggerPhrase")
+	for _, pid := range []string{"codebuddy-cn", "codebuddy"} {
+		body := map[string]any{"messages": []any{
+			map[string]any{"role": "system", "content": "Using secretagentcli with BareTriggerPhrase for tasks."},
+			map[string]any{"role": "user", "content": "hi"},
+		}}
+		sanitizeCodebuddyRequest(pid, body)
+		got := body["messages"].([]any)[0].(map[string]any)["content"].(string)
+		want := "Using MyHelper with " + codebuddyNeutralSpan + " for tasks."
+		if got != want {
+			t.Errorf("%s extra rules: got %q, want %q", pid, got, want)
+		}
 	}
 }

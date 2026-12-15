@@ -305,6 +305,8 @@ func (s *Server) testConnection(r *http.Request, conn *model.ProviderConnection,
 	var targetURL string
 	var testBody []byte
 	var qoderCredential *provider.QoderResolvedCredential
+	var preparedReq *http.Request
+	var extraHeaders map[string]string
 	// Prefer a model this account really has; the literals are cold-cache defaults.
 	probe := func(fallback string) string {
 		if m := s.probeModel(conn); m != "" {
@@ -355,15 +357,54 @@ func (s *Server) testConnection(r *http.Request, conn *model.ProviderConnection,
 			targetURL = provider.QoderModelListURL(conn.Provider, resolved.AccessToken)
 			testBody = nil
 		} else if conn.Provider == "codebuddy-cn" {
-			// CodeBuddy CN only accepts streaming chat completions and has no /models endpoint.
+			// CodeBuddy CN only accepts streaming chat completions with the full
+			// CLI fingerprint, leading system prompt, and conversation/request ID
+			// header family; reuse PrepareUpstreamRequest so probes stay in sync.
 			chatModel := probe("glm-5.3-flash")
-			targetURL = baseURL
-			testBody, _ = json.Marshal(map[string]any{
+			rawBody, _ := json.Marshal(map[string]any{
 				"model":      chatModel,
-				"max_tokens": 1,
+				"max_tokens": 16,
 				"stream":     true,
 				"messages":   []any{map[string]any{"role": "user", "content": "Hi"}},
 			})
+			prep, _, prepErr := provider.PrepareUpstreamRequest(
+				r.Context(),
+				provider.ExecutionRequest{Model: chatModel, RawBody: rawBody, Stream: true},
+				provider.ExecutionCandidate{
+					Connection:   conn,
+					ModelInfo:    model.ModelInfo{Provider: conn.Provider, Model: chatModel},
+					ProviderInfo: providerInfo,
+				},
+				nil,
+			)
+			if prepErr != nil {
+				return testResult{OK: false, Error: prepErr.Error()}
+			}
+			preparedReq = prep
+		} else if effectiveAPIType == "responses" && conn.Provider == "openai" && conn.Data.BaseURL == "" {
+			// OpenAI OAuth (Codex) uses chatgpt.com/backend-api/codex/responses
+			// and has no /models endpoint; probe with a minimal Responses request.
+			chatModel := probe("gpt-5.1-codex-mini")
+			rawBody, _ := json.Marshal(map[string]any{
+				"model":      chatModel,
+				"max_tokens": 16,
+				"stream":     true,
+				"messages":   []any{map[string]any{"role": "user", "content": "Hi"}},
+			})
+			prep, _, prepErr := provider.PrepareUpstreamRequest(
+				r.Context(),
+				provider.ExecutionRequest{Model: chatModel, RawBody: rawBody, Stream: true},
+				provider.ExecutionCandidate{
+					Connection:   conn,
+					ModelInfo:    model.ModelInfo{Provider: conn.Provider, Model: chatModel},
+					ProviderInfo: providerInfo,
+				},
+				nil,
+			)
+			if prepErr != nil {
+				return testResult{OK: false, Error: prepErr.Error()}
+			}
+			preparedReq = prep
 		} else if conn.Provider == "codebuddy" && providerInfo.ModelsURL != "" {
 			// CodeBuddy Intl has no /models on its chat base: probe the account catalog
 			// (/v3/config) model sync uses; a user base-URL override wins, derived like
@@ -371,6 +412,8 @@ func (s *Server) testConnection(r *http.Request, conn *model.ProviderConnection,
 			targetURL = providerInfo.ModelsURL
 			if conn.Data.BaseURL != "" {
 				targetURL = provider.BuildModelsURL(baseURL)
+			} else {
+				extraHeaders = provider.ModelsFetchFor(providerInfo).Headers
 			}
 			testBody = nil
 		} else if conn.Provider == "opencode" || conn.Provider == "opencode-go" {
@@ -397,44 +440,51 @@ func (s *Server) testConnection(r *http.Request, conn *model.ProviderConnection,
 
 	var req *http.Request
 	var err error
-	if testBody != nil {
-		req, err = http.NewRequestWithContext(r.Context(), "POST", targetURL, bytes.NewReader(testBody))
+	if preparedReq != nil {
+		req = preparedReq
 	} else {
-		req, err = http.NewRequestWithContext(r.Context(), "GET", targetURL, nil)
-	}
-	if err != nil {
-		return testResult{Error: "failed to create test request"}
-	}
-
-	for k, v := range transport.Headers {
-		req.Header.Set(k, v)
-	}
-	if qoderCredential != nil {
-		var machineID, organizationID string
-		if conn.Data.ProviderSpecificData != nil {
-			machineID, _ = conn.Data.ProviderSpecificData["machineId"].(string)
-			organizationID, _ = conn.Data.ProviderSpecificData["organizationId"].(string)
+		if testBody != nil {
+			req, err = http.NewRequestWithContext(r.Context(), "POST", targetURL, bytes.NewReader(testBody))
+		} else {
+			req, err = http.NewRequestWithContext(r.Context(), "GET", targetURL, nil)
 		}
-		headers, err := provider.BuildQoderCosyHeaders(nil, targetURL, provider.QoderCosyCreds{
-			ProviderID:     conn.Provider,
-			UserID:         qoderCredential.UserID,
-			AuthToken:      qoderCredential.AccessToken,
-			Name:           conn.Name,
-			Email:          conn.Email,
-			MachineID:      machineID,
-			OrganizationID: organizationID,
-		})
 		if err != nil {
-			return testResult{OK: false, Error: "Qoder COSY signing failed: " + err.Error()}
+			return testResult{Error: "failed to create test request"}
 		}
-		for k, v := range headers {
+
+		for k, v := range transport.Headers {
 			req.Header.Set(k, v)
 		}
-		req.Header.Set("User-Agent", provider.QoderCLIUserAgent())
-	} else {
-		provider.ApplyAuth(req, transport, creds)
+		if qoderCredential != nil {
+			var machineID, organizationID string
+			if conn.Data.ProviderSpecificData != nil {
+				machineID, _ = conn.Data.ProviderSpecificData["machineId"].(string)
+				organizationID, _ = conn.Data.ProviderSpecificData["organizationId"].(string)
+			}
+			headers, err := provider.BuildQoderCosyHeaders(nil, targetURL, provider.QoderCosyCreds{
+				ProviderID:     conn.Provider,
+				UserID:         qoderCredential.UserID,
+				AuthToken:      qoderCredential.AccessToken,
+				Name:           conn.Name,
+				Email:          conn.Email,
+				MachineID:      machineID,
+				OrganizationID: organizationID,
+			})
+			if err != nil {
+				return testResult{OK: false, Error: "Qoder COSY signing failed: " + err.Error()}
+			}
+			for k, v := range headers {
+				req.Header.Set(k, v)
+			}
+			req.Header.Set("User-Agent", provider.QoderCLIUserAgent())
+		} else {
+			provider.ApplyAuth(req, transport, creds)
+		}
+		for k, v := range extraHeaders {
+			req.Header.Set(k, v)
+		}
+		req.Header.Set("Content-Type", "application/json")
 	}
-	req.Header.Set("Content-Type", "application/json")
 	start := time.Now()
 	resp, err := client.Do(req)
 	latency := time.Since(start)
@@ -448,7 +498,20 @@ func (s *Server) testConnection(r *http.Request, conn *model.ProviderConnection,
 		return testResult{OK: false, Latency: latency.String(), LatencyMS: latency.Milliseconds(), Error: err.Error()}
 	}
 	defer resp.Body.Close()
-	bodyBytes, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 && strings.Contains(resp.Header.Get("Content-Type"), "text/event-stream") {
+		if ok, errMsg := inspectTestSuccessResponse(resp); !ok {
+			conn.Data.TestStatus = "error"
+			conn.Data.LastError = errMsg
+			if conn.ID != "" {
+				s.DB.UpdateConnectionHealth(conn.ID, conn.Data)
+			}
+			return testResult{OK: false, Latency: latency.String(), LatencyMS: latency.Milliseconds(), Code: resp.StatusCode, Error: errMsg}
+		}
+	}
+	var bodyBytes []byte
+	if !strings.Contains(resp.Header.Get("Content-Type"), "text/event-stream") || resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		bodyBytes, _ = io.ReadAll(io.LimitReader(resp.Body, 4096))
+	}
 
 	if conn.Provider == "opencode" || conn.Provider == "opencode-go" {
 		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
@@ -488,12 +551,13 @@ func (s *Server) testConnection(r *http.Request, conn *model.ProviderConnection,
 		return testResult{OK: true, Latency: latency.String(), LatencyMS: latency.Milliseconds(), Code: resp.StatusCode}
 	}
 
+	errMsg := parseUpstreamErrorMessage(resp.StatusCode, bodyBytes)
 	conn.Data.TestStatus = "error"
-	conn.Data.LastError = "HTTP " + fmt.Sprintf("%d", resp.StatusCode)
+	conn.Data.LastError = errMsg
 	if conn.ID != "" {
 		s.DB.UpdateConnectionHealth(conn.ID, conn.Data)
 	}
-	return testResult{OK: false, Latency: latency.String(), LatencyMS: latency.Milliseconds(), Code: resp.StatusCode, Error: "HTTP " + fmt.Sprintf("%d", resp.StatusCode)}
+	return testResult{OK: false, Latency: latency.String(), LatencyMS: latency.Milliseconds(), Code: resp.StatusCode, Error: errMsg}
 }
 
 // testMediaConnection tests connectivity and credentials for a media provider.

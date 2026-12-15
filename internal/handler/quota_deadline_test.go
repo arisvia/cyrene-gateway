@@ -145,3 +145,119 @@ func TestPersistQuotaDeadlineKeepsLastKnownOnFailure(t *testing.T) {
 		t.Fatalf("failed fetch must keep the last known deadline: had %q, now %q", first, got)
 	}
 }
+
+func TestReconcileQuotaRecoveryReleasesCooldownAndLocks(t *testing.T) {
+	srv, database := setupTestServer(t)
+	future := time.Now().Add(15 * time.Minute).UTC().Format(time.RFC3339)
+
+	conn := model.ProviderConnection{
+		ID:       "conn-recover",
+		Provider: "codebuddy-cn",
+		AuthType: "oauth",
+		IsActive: true,
+		Data: model.ConnectionData{
+			AccessToken:      "tok",
+			TestStatus:       "error",
+			LastError:        `{"error":{"message":"quota exceeded"}}`,
+			RateLimitedUntil: future,
+			BackoffLevel:     2,
+			ProviderSpecificData: map[string]any{
+				"modelLock_glm-5.3-flash": future,
+				"keepMe":                  "yes",
+			},
+		},
+	}
+	if err := database.CreateConnection(&conn); err != nil {
+		t.Fatal(err)
+	}
+
+	// Still exhausted: cooldown and lock must stay intact.
+	srv.reconcileQuotaRecovery(&conn, usage.QuotaResult{Quotas: map[string]usage.Quota{
+		"pack": {Used: 100, Total: 100, Remaining: 0, RemainingPercentage: 0},
+	}})
+	stored, _ := database.GetConnection(conn.ID)
+	if stored.Data.RateLimitedUntil == "" || stored.Data.ProviderSpecificData["modelLock_glm-5.3-flash"] == nil {
+		t.Fatalf("exhausted quota must not unlock account: %+v", stored.Data)
+	}
+
+	// Fresh quota shows headroom is back: cooldown and model lock release immediately.
+	srv.reconcileQuotaRecovery(&conn, usage.QuotaResult{Quotas: map[string]usage.Quota{
+		"pack": {Used: 0, Total: 100, Remaining: 100, RemainingPercentage: 100},
+	}})
+	stored, _ = database.GetConnection(conn.ID)
+	if stored.Data.RateLimitedUntil != "" || stored.Data.BackoffLevel != 0 || stored.Data.TestStatus != "active" {
+		t.Fatalf("fresh quota headroom must release cooldown, got %+v", stored.Data)
+	}
+	if _, exists := stored.Data.ProviderSpecificData["modelLock_glm-5.3-flash"]; exists {
+		t.Errorf("fresh quota headroom must release model lock")
+	}
+	if stored.Data.ProviderSpecificData["keepMe"] != "yes" {
+		t.Errorf("unrelated providerSpecificData lost: %+v", stored.Data.ProviderSpecificData)
+	}
+}
+
+func TestReconcileQuotaRecoveryPreservesTOSAndAuthErrors(t *testing.T) {
+	srv, database := setupTestServer(t)
+	future := time.Now().Add(24 * time.Hour).UTC().Format(time.RFC3339)
+
+	tosConn := model.ProviderConnection{
+		ID:       "conn-tos",
+		Provider: "antigravity",
+		AuthType: "oauth",
+		IsActive: true,
+		Data: model.ConnectionData{
+			AccessToken:      "tok",
+			TestStatus:       "error",
+			LastError:        `{"error":{"status":"PERMISSION_DENIED","details":[{"reason":"TOS_VIOLATION"}]}}`,
+			RateLimitedUntil: future,
+			ProviderSpecificData: map[string]any{
+				"modelLock_gemini-3-flash": future,
+			},
+		},
+	}
+	if err := database.CreateConnection(&tosConn); err != nil {
+		t.Fatal(err)
+	}
+
+	srv.reconcileQuotaRecovery(&tosConn, usage.QuotaResult{Quotas: map[string]usage.Quota{
+		"gemini-3-flash": {RemainingPercentage: 100},
+	}})
+	stored, _ := database.GetConnection(tosConn.ID)
+	if stored.Data.RateLimitedUntil != future || stored.Data.ProviderSpecificData["modelLock_gemini-3-flash"] == nil {
+		t.Fatalf("TOS suspension must never be cleared by quota refresh: %+v", stored.Data)
+	}
+}
+
+func TestReconcileQuotaRecoveryAntigravityPerPool(t *testing.T) {
+	srv, database := setupTestServer(t)
+	future := time.Now().Add(15 * time.Minute).UTC().Format(time.RFC3339)
+
+	conn := model.ProviderConnection{
+		ID:       "conn-ag-pool",
+		Provider: "antigravity",
+		AuthType: "oauth",
+		IsActive: true,
+		Data: model.ConnectionData{
+			AccessToken: "tok",
+			ProviderSpecificData: map[string]any{
+				"modelLock_gemini-3-flash":    future,
+				"modelLock_claude-sonnet-4-6": future,
+			},
+		},
+	}
+	if err := database.CreateConnection(&conn); err != nil {
+		t.Fatal(err)
+	}
+
+	srv.reconcileQuotaRecovery(&conn, usage.QuotaResult{Quotas: map[string]usage.Quota{
+		"gemini-3-flash":    {RemainingPercentage: 80},
+		"claude-sonnet-4-6": {RemainingPercentage: 0},
+	}})
+	stored, _ := database.GetConnection(conn.ID)
+	if _, locked := stored.Data.ProviderSpecificData["modelLock_gemini-3-flash"]; locked {
+		t.Errorf("recovered gemini pool lock should have been cleared")
+	}
+	if _, locked := stored.Data.ProviderSpecificData["modelLock_claude-sonnet-4-6"]; !locked {
+		t.Errorf("still-exhausted claude pool lock must remain active")
+	}
+}

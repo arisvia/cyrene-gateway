@@ -231,6 +231,21 @@ func CheckFallbackError(status int, errorText string, backoffLevel int) Fallback
 			NewBackoffLevel:   1,
 		}
 	}
+	// CodeBuddy 11128 arrives as HTTP 400. A missing leading system message is a
+	// deterministic request-shape bug (0 cooldown); WAF/channel rejections ("request
+	// illegal") need exponential backoff + failover so repeated hits don't lock out
+	// the account permanently.
+	if signals["11128"] {
+		if strings.Contains(lowerErr, "first message is not system prompt") {
+			return FallbackResult{ShouldFallback: false, Cooldown: 0}
+		}
+		newLevel := min(backoffLevel+1, BackoffMaxLevel)
+		return FallbackResult{
+			ShouldFallback:  true,
+			Cooldown:        GetQuotaCooldown(newLevel),
+			NewBackoffLevel: newLevel,
+		}
+	}
 
 	// One rule shape, three sources of evidence: structured code, prose, HTTP status.
 	apply := func(rule ErrorRule) (FallbackResult, bool) {
@@ -298,6 +313,29 @@ func IsAccountUnavailable(rateLimitedUntil string) bool {
 		return false
 	}
 	return until.After(time.Now())
+}
+
+// IsTOSSuspended reports whether a connection's recorded failure is a Terms-of-Service
+// suspension, which must never be auto-cleared by a quota refresh.
+func IsTOSSuspended(conn *model.ProviderConnection) bool {
+	if conn == nil {
+		return false
+	}
+	return strings.Contains(strings.ToLower(conn.Data.LastError), "tos_violation")
+}
+
+// IsQuotaOrRateLimitCooldown reports whether a connection is currently parked due to
+// rate-limiting, model saturation, or quota exhaustion (and NOT TOS/auth errors).
+func IsQuotaOrRateLimitCooldown(conn *model.ProviderConnection) bool {
+	if conn == nil || !IsAccountUnavailable(conn.Data.RateLimitedUntil) || IsTOSSuspended(conn) {
+		return false
+	}
+	if conn.Data.BackoffLevel > 0 {
+		return true
+	}
+	// Status 0 evaluates only structured codes and text rules so auth/4xx prose isn't misclassified.
+	res := CheckFallbackError(0, conn.Data.LastError, 0)
+	return res.Cooldown == CooldownQuota || res.NewBackoffLevel > 0 || res.IsModelSaturation
 }
 
 // IsModelLockActive checks if a model-specific or account-wide lock is still active.

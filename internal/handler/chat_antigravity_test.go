@@ -1469,6 +1469,17 @@ func TestSanitizeAntigravitySystemPrompt(t *testing.T) {
 	if sanitizeAntigravitySystemPrompt(nil) != nil {
 		t.Error("nil input must return nil")
 	}
+
+	// Third-party Hermes / OpenClaw identity strings must be neutralized.
+	agentParts := []map[string]any{{"text": "You are Hermes Agent running inside OpenClaw. Follow project style."}}
+	gotAgent := sanitizeAntigravitySystemPrompt(agentParts)
+	agentText := gotAgent[0]["text"].(string)
+	if strings.Contains(strings.ToLower(agentText), "hermes") || strings.Contains(strings.ToLower(agentText), "openclaw") {
+		t.Errorf("third-party agent triggers must be neutralized, got %q", agentText)
+	}
+	if !strings.Contains(agentText, "Follow project style.") {
+		t.Errorf("caller rules must survive agent neutralization, got %q", agentText)
+	}
 }
 
 // TestParkAntigravityQuotaPreservesTOSPark guards the regression where the
