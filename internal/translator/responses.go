@@ -25,12 +25,12 @@ func ResponsesToOpenAIRequest(responsesBody map[string]any) (map[string]any, err
 	}
 
 	// Temperature
-	if temp, ok := responsesBody["temperature"]; ok {
+	if temp, ok := responsesBody["temperature"]; ok && temp != nil {
 		result["temperature"] = temp
 	}
 
 	// TopP
-	if topP, ok := responsesBody["top_p"]; ok {
+	if topP, ok := responsesBody["top_p"]; ok && topP != nil {
 		result["top_p"] = topP
 	}
 
@@ -50,6 +50,11 @@ func ResponsesToOpenAIRequest(responsesBody map[string]any) (map[string]any, err
 		}
 	} else if effort, ok := responsesBody["reasoning_effort"].(string); ok && effort != "" {
 		result["reasoning_effort"] = effort
+	}
+
+	// Service tier (priority / flex / fast / ultrafast / auto / default)
+	if st, ok := responsesBody["service_tier"].(string); ok && st != "" {
+		result["service_tier"] = st
 	}
 
 	// Tools conversion

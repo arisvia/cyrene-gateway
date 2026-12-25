@@ -2,6 +2,23 @@
 
 所有显著变更记录于此。格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本遵循[语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.17.0] - 2026-12-25
+
+### Added
+- **OpenAI `/v1/responses/compact` 原生透传路由**：支持直接转发 Responses API 上下文压缩端点，保留 `OpenAI-Service-Tier` / `OpenAI-Beta` 请求头、401 自动刷新 Token、多账号故障回退与用量记账。
+- **Anthropic Fast Mode 与 OpenAI/Gemini `service_tier` 计费及限流头透传**：提取 `usage.speed` 与响应 `service_tier` 并在计费时自动应用费率倍率（`fast`/`priority` 2×、`flex` 0.5×），同时在 `/v1/messages` 流式透传中转发 `anthropic-ratelimit-*`、`anthropic-fast-*` 与 `request-id` 响应头，并将 `speed`/`service_tier` 写入用量与请求明细。
+- **Gemini 4 / Helium `thinkingLevel` 适配**：`OpenAI -> Gemini` 转译与原生 Gemini 透传按模型版本自动切换为 `thinkingLevel`（`MINIMAL`/`LOW`/`MEDIUM`/`HIGH`/`XHIGH`）并同步抬升 `maxOutputTokens`，避免 Gemini 4.x 收到 `thinkingBudget` 触发 HTTP 400。
+- **入站重复 JSON 键拒绝（防模型映射/计费走私）**：对 `/v1/chat/completions`、`/v1/messages`、`/v1/messages/count_tokens`、`/v1/responses`、`/v1/responses/compact` 与 `/v1beta/models/*` 执行迭代式重复键校验，拒绝顶层或嵌套重复键载荷。
+- **Anthropic 签名思考块前缀保护**：检测包含签名 `thinking` / `redacted_thinking` 块的请求（未显式声明 `prefix_mismatch_behavior: "drop_block"` 时），自动旁路 TokenSaver 与 LoopGuard 的前缀改写，防止在 Claude 5.2/5.6 上触发前缀校验 400。
+
+### Changed
+- **升级 Claude Code CLI 指纹基线**：将 `ClaudeCodeVersionFloor` 提升至 `2.1.354`。
+
+### Fixed
+- **双认证渠道成本口径错归修复**：补齐 `/v1/messages`、`/v1/responses`、`/v1beta/models/*` 原生透传、Combo 与 Qoder 链路遗漏的 `usageContext.AuthType`（及 Qoder `RequestID`），确保订阅折算与真实按量支出归类准确。
+- **Anthropic `anthropic-beta` 头合并与流式推理统计修复**：改为去重合并 transport 基线与客户端多行 `anthropic-beta` 头（同步覆盖 `/v1/messages/count_tokens` 并补齐 OAuth 刷新），修复 Claude OAuth 通道静默吞掉客户端 beta 标志的问题；补齐 `/v1/messages` 流式透传丢弃的 `ReasoningTokens` 与 Responses `cache_write_tokens`、Gemini `TotalTokens` 归一化。
+- **协议适配器与安全加固**：Gemini 路由改用 `strings.LastIndex(":")` 兼容含冒号模型 ID（如 `llama3:8b`）；为 Responses/Gemini 响应适配器 `WriteHeader` 增加防重入保护；过滤转译层显式 `null` 采样参数、修复 `output_config` 不含 `effort` 时回退读取顶层 `effort`、`ResponsesToOpenAIRequest` 保留 `service_tier`；`MetricsAuth` 改用常量时间密钥比较。
+
 ## [1.16.1] - 2026-12-15
 
 ### Fixed

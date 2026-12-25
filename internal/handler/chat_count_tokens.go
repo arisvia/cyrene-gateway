@@ -25,7 +25,7 @@ func (s *Server) handleCountTokens(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var reqBody map[string]any
-	if err := json.Unmarshal(bodyBytes, &reqBody); err != nil {
+	if err := unmarshalJSONNoDupKeys(bodyBytes, &reqBody); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
 		return
 	}
@@ -58,6 +58,7 @@ func (s *Server) handleCountTokens(w http.ResponseWriter, r *http.Request) {
 		if modelInfo.Provider == "anthropic" || modelInfo.Provider == "claude" {
 			if conns, err := s.DB.ListConnectionsByProvider(modelInfo.Provider); err == nil && len(conns) > 0 {
 				if conn := s.selectAvailableConnection(conns, modelInfo.Model, nil, ""); conn != nil {
+					s.tryRefreshToken(conn)
 					providerInfo, _ := provider.GetProvider(modelInfo.Provider)
 					baseURL := providerInfo.BaseURL
 					if conn.Data.BaseURL != "" {
@@ -96,6 +97,7 @@ func (s *Server) handleCountTokens(w http.ResponseWriter, r *http.Request) {
 							} else {
 								upReq.Header.Set("anthropic-version", provider.AnthropicAPIVersion)
 							}
+							mergeAnthropicBetaHeaders(upReq.Header, r.Header)
 
 							client := s.getHTTPClient(10 * time.Second)
 							if resp, err := client.Do(upReq); err == nil {

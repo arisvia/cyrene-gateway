@@ -39,7 +39,7 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var reqBody map[string]any
-	if err := json.Unmarshal(bodyBytes, &reqBody); err != nil {
+	if err := unmarshalJSONNoDupKeys(bodyBytes, &reqBody); err != nil {
 		writeAnthropicError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
@@ -310,9 +310,7 @@ func (s *Server) attemptMessagesPassthrough(
 	if v := r.Header.Get("anthropic-version"); v != "" && upstreamReq.Header.Get("anthropic-version") == "" {
 		upstreamReq.Header.Set("anthropic-version", v)
 	}
-	if v := r.Header.Get("anthropic-beta"); v != "" && upstreamReq.Header.Get("anthropic-beta") == "" {
-		upstreamReq.Header.Set("anthropic-beta", v)
-	}
+	mergeAnthropicBetaHeaders(upstreamReq.Header, r.Header)
 	if stream {
 		upstreamReq.Header.Set("Accept", "text/event-stream")
 	}
@@ -413,6 +411,7 @@ func (s *Server) attemptMessagesPassthrough(
 		Provider:      modelInfo.Provider,
 		Model:         modelInfo.Model,
 		ConnectionID:  conn.ID,
+		AuthType:      conn.AuthType,
 		APIKey:        extractRequestAPIKey(r),
 		APIKeyID:      apiKeyID,
 		APIKeyName:    apiKeyName,
@@ -428,6 +427,14 @@ func (s *Server) attemptMessagesPassthrough(
 		w.Header().Set("Cache-Control", "no-cache, no-transform")
 		w.Header().Set("Connection", "keep-alive")
 		w.Header().Set("X-Accel-Buffering", "no")
+		for key, values := range resp.Header {
+			lower := strings.ToLower(key)
+			if strings.HasPrefix(lower, "anthropic-ratelimit-") || strings.HasPrefix(lower, "anthropic-fast-") || lower == "request-id" {
+				for _, v := range values {
+					w.Header().Add(key, v)
+				}
+			}
+		}
 		w.WriteHeader(http.StatusOK)
 
 		flusher, ok := w.(http.Flusher)
@@ -494,6 +501,12 @@ func (s *Server) attemptMessagesPassthrough(
 						// cache-writing turn (opus-5: $5.00 vs $6.25 per M).
 						if u.CacheWriteTokens > 0 {
 							totalUsage.CacheWriteTokens = u.CacheWriteTokens
+						}
+						if u.ReasoningTokens > 0 {
+							totalUsage.ReasoningTokens = u.ReasoningTokens
+						}
+						if u.Speed != "" {
+							totalUsage.Speed = u.Speed
 						}
 						totalUsage.TotalTokens = totalUsage.PromptTokens + totalUsage.CompletionTokens
 					}
@@ -629,6 +642,12 @@ func (s *Server) copyMessagesStreamNoFlusher(w http.ResponseWriter, r *http.Requ
 				if u.CacheWriteTokens > 0 {
 					totalUsage.CacheWriteTokens = u.CacheWriteTokens
 				}
+				if u.ReasoningTokens > 0 {
+					totalUsage.ReasoningTokens = u.ReasoningTokens
+				}
+				if u.Speed != "" {
+					totalUsage.Speed = u.Speed
+				}
 				totalUsage.TotalTokens = totalUsage.PromptTokens + totalUsage.CompletionTokens
 			}
 		}
@@ -651,4 +670,36 @@ func (s *Server) copyMessagesStreamNoFlusher(w http.ResponseWriter, r *http.Requ
 	}
 	s.recordUsage(uc, totalUsage)
 	_, _ = w.Write(body)
+}
+
+// mergeAnthropicBetaHeaders merges comma-separated anthropic-beta flags from dst and src
+// into a single deduplicated header value, preserving order so client betas are never
+// dropped when a provider transport already sets baseline betas (e.g. Claude OAuth).
+func mergeAnthropicBetaHeaders(dst, src http.Header) {
+	var merged []string
+	seen := make(map[string]struct{})
+	addValues := func(vals []string) {
+		for _, raw := range vals {
+			for _, part := range strings.Split(raw, ",") {
+				flag := strings.TrimSpace(part)
+				if flag == "" {
+					continue
+				}
+				if _, ok := seen[flag]; ok {
+					continue
+				}
+				seen[flag] = struct{}{}
+				merged = append(merged, flag)
+			}
+		}
+	}
+	if dst != nil {
+		addValues(dst.Values("anthropic-beta"))
+	}
+	if src != nil {
+		addValues(src.Values("anthropic-beta"))
+	}
+	if len(merged) > 0 && dst != nil {
+		dst.Set("anthropic-beta", strings.Join(merged, ","))
+	}
 }

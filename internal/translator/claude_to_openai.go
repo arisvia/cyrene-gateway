@@ -24,22 +24,22 @@ func ClaudeToOpenAIRequest(claudeBody map[string]any) (map[string]any, error) {
 	}
 
 	// Temperature
-	if temp, ok := claudeBody["temperature"]; ok {
+	if temp, ok := claudeBody["temperature"]; ok && temp != nil {
 		result["temperature"] = temp
 	}
 
 	// TopP
-	if topP, ok := claudeBody["top_p"]; ok {
+	if topP, ok := claudeBody["top_p"]; ok && topP != nil {
 		result["top_p"] = topP
 	}
 
 	// MaxTokens
-	if maxTokens, ok := claudeBody["max_tokens"]; ok {
+	if maxTokens, ok := claudeBody["max_tokens"]; ok && maxTokens != nil {
 		result["max_tokens"] = maxTokens
 	}
 
 	// StopSequences
-	if stop, ok := claudeBody["stop_sequences"]; ok {
+	if stop, ok := claudeBody["stop_sequences"]; ok && stop != nil {
 		result["stop"] = stop
 	}
 
@@ -48,8 +48,11 @@ func ClaudeToOpenAIRequest(claudeBody map[string]any) (map[string]any, error) {
 		if eff, ok := oc["effort"].(string); ok && eff != "" {
 			result["reasoning_effort"] = eff
 		}
-	} else if eff, ok := claudeBody["effort"].(string); ok && eff != "" {
-		result["reasoning_effort"] = eff
+	}
+	if _, hasEffort := result["reasoning_effort"]; !hasEffort {
+		if eff, ok := claudeBody["effort"].(string); ok && eff != "" {
+			result["reasoning_effort"] = eff
+		}
 	}
 	if th, ok := claudeBody["thinking"].(map[string]any); ok {
 		if _, hasEffort := result["reasoning_effort"]; !hasEffort {

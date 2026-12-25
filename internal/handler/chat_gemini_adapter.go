@@ -45,6 +45,9 @@ func (a *geminiResponseAdapter) Header() http.Header {
 }
 
 func (a *geminiResponseAdapter) WriteHeader(statusCode int) {
+	if a.headerWritten {
+		return
+	}
 	a.statusCode = statusCode
 	if statusCode < 200 || statusCode >= 300 {
 		a.w.WriteHeader(statusCode)
@@ -186,11 +189,11 @@ func (s *Server) handleGeminiGenerateContent(w http.ResponseWriter, r *http.Requ
 		modelAction = strings.TrimPrefix(modelAction, "models/")
 	}
 
-	parts := strings.Split(modelAction, ":")
-	modelStr := parts[0]
+	modelStr := modelAction
 	action := ""
-	if len(parts) > 1 {
-		action = parts[1]
+	if idx := strings.LastIndex(modelAction, ":"); idx >= 0 {
+		modelStr = modelAction[:idx]
+		action = modelAction[idx+1:]
 	}
 
 	if modelStr == "" {
@@ -208,7 +211,7 @@ func (s *Server) handleGeminiGenerateContent(w http.ResponseWriter, r *http.Requ
 
 	var reqMap map[string]any
 	if len(rawBody) > 0 {
-		if err := json.Unmarshal(rawBody, &reqMap); err != nil {
+		if err := unmarshalJSONNoDupKeys(rawBody, &reqMap); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
 			return
 		}

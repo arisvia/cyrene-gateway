@@ -44,6 +44,9 @@ func (a *responsesResponseAdapter) Header() http.Header {
 }
 
 func (a *responsesResponseAdapter) WriteHeader(statusCode int) {
+	if a.headerWritten {
+		return
+	}
 	a.statusCode = statusCode
 	if statusCode < 200 || statusCode >= 300 {
 		a.w.WriteHeader(statusCode)
@@ -188,7 +191,7 @@ func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var reqMap map[string]any
-	if err := json.Unmarshal(rawBody, &reqMap); err != nil {
+	if err := unmarshalJSONNoDupKeys(rawBody, &reqMap); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
 		return
 	}

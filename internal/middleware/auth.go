@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"crypto/subtle"
 	"encoding/json"
 	"net"
 	"net/http"
@@ -261,7 +262,8 @@ func MetricsAuth(database *db.DB) func(http.Handler) http.Handler {
 				authHeader := r.Header.Get("Authorization")
 				if strings.HasPrefix(authHeader, "Bearer ") {
 					candidate := strings.TrimPrefix(authHeader, "Bearer ")
-					if candidate == auth.GetSecret() || (strings.Contains(candidate, ".") && auth.VerifySessionToken(candidate, settings.PasswordHash)) {
+					secret := auth.GetSecret()
+					if (secret != "" && subtle.ConstantTimeCompare([]byte(candidate), []byte(secret)) == 1) || (strings.Contains(candidate, ".") && auth.VerifySessionToken(candidate, settings.PasswordHash)) {
 						next.ServeHTTP(w, r)
 						return
 					}

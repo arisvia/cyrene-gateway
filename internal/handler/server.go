@@ -159,6 +159,7 @@ func (s *Server) registerRoutes() {
 	s.Router.HandleFunc("GET /v1/models/{id...}", s.handleModelRetrieve)
 	s.Router.HandleFunc("POST /v1/chat/completions", s.handleChatCompletions)
 	s.Router.HandleFunc("POST /v1/responses", s.handleResponses)
+	s.Router.HandleFunc("POST /v1/responses/compact", s.handleResponsesCompact)
 	s.Router.HandleFunc("POST /v1/embeddings", s.handleEmbeddings)
 	s.Router.HandleFunc("POST /v1/messages", s.handleMessages)
 	s.Router.HandleFunc("POST /v1/messages/count_tokens", s.handleCountTokens)

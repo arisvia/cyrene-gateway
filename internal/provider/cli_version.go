@@ -27,9 +27,9 @@ const (
 	cliVersionRetryDelay = 10 * time.Minute
 )
 
-// Verified baseline releases (2026-11).
+// Verified baseline releases (2026-12).
 const (
-	ClaudeCodeVersionFloor = "2.1.331"
+	ClaudeCodeVersionFloor = "2.1.354"
 	GrokCLIVersionFloor    = "1.0.77"
 	KimiCLIVersionFloor    = "2.6.2"
 	CodebuddyVersionFloor  = "2.186.0"

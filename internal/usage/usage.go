@@ -15,6 +15,10 @@ type Usage struct {
 	// because models.dev rates cache writes at their own (higher) price.
 	CacheWriteTokens int `json:"cache_write_tokens,omitempty"`
 	ReasoningTokens  int `json:"reasoning_tokens,omitempty"`
+	// Speed records Anthropic's usage.speed ("fast" | "standard") for fast-mode billing.
+	Speed string `json:"speed,omitempty"`
+	// ServiceTier records OpenAI/Gemini response.service_tier ("priority", "fast", "flex", etc.).
+	ServiceTier string `json:"service_tier,omitempty"`
 	// Known indicates whether the upstream actually provided usage metadata.
 	Known bool `json:"-"`
 }
@@ -36,12 +40,14 @@ func (u Usage) OpenAI() map[string]any {
 
 func ExtractFromResponses(data []byte) Usage {
 	var response struct {
-		Usage *struct {
+		ServiceTier string `json:"service_tier"`
+		Usage       *struct {
 			InputTokens  int `json:"input_tokens"`
 			OutputTokens int `json:"output_tokens"`
 			TotalTokens  int `json:"total_tokens"`
 			InputDetails struct {
-				CachedTokens int `json:"cached_tokens"`
+				CachedTokens     int `json:"cached_tokens"`
+				CacheWriteTokens int `json:"cache_write_tokens"`
 			} `json:"input_tokens_details"`
 			OutputDetails struct {
 				ReasoningTokens int `json:"reasoning_tokens"`
@@ -56,13 +62,14 @@ func ExtractFromResponses(data []byte) Usage {
 	if total == 0 {
 		total = u.InputTokens + u.OutputTokens
 	}
-	return Usage{PromptTokens: u.InputTokens, CompletionTokens: u.OutputTokens, TotalTokens: total, CachedTokens: u.InputDetails.CachedTokens, ReasoningTokens: u.OutputDetails.ReasoningTokens, Known: true}
+	return Usage{PromptTokens: u.InputTokens, CompletionTokens: u.OutputTokens, TotalTokens: total, CachedTokens: u.InputDetails.CachedTokens, CacheWriteTokens: u.InputDetails.CacheWriteTokens, ReasoningTokens: u.OutputDetails.ReasoningTokens, ServiceTier: response.ServiceTier, Known: true}
 }
 
 // ExtractFromOpenAI extracts usage from an OpenAI-format response body.
 func ExtractFromOpenAI(data []byte) Usage {
 	var resp struct {
-		Usage *struct {
+		ServiceTier string `json:"service_tier"`
+		Usage       *struct {
 			PromptTokens        int `json:"prompt_tokens"`
 			CompletionTokens    int `json:"completion_tokens"`
 			TotalTokens         int `json:"total_tokens"`
@@ -81,6 +88,7 @@ func ExtractFromOpenAI(data []byte) Usage {
 		PromptTokens:     resp.Usage.PromptTokens,
 		CompletionTokens: resp.Usage.CompletionTokens,
 		TotalTokens:      resp.Usage.TotalTokens,
+		ServiceTier:      resp.ServiceTier,
 		Known:            true,
 	}
 	if u.TotalTokens == 0 {
@@ -101,10 +109,11 @@ func ExtractFromOpenAI(data []byte) Usage {
 func ExtractFromClaude(data []byte) Usage {
 	var resp struct {
 		Usage *struct {
-			InputTokens              int `json:"input_tokens"`
-			OutputTokens             int `json:"output_tokens"`
-			CacheReadInputTokens     int `json:"cache_read_input_tokens"`
-			CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
+			InputTokens              int    `json:"input_tokens"`
+			OutputTokens             int    `json:"output_tokens"`
+			CacheReadInputTokens     int    `json:"cache_read_input_tokens"`
+			CacheCreationInputTokens int    `json:"cache_creation_input_tokens"`
+			Speed                    string `json:"speed"`
 			OutputDetails            struct {
 				ThinkingTokens int `json:"thinking_tokens"`
 			} `json:"output_tokens_details"`
@@ -121,6 +130,7 @@ func ExtractFromClaude(data []byte) Usage {
 		CachedTokens:     resp.Usage.CacheReadInputTokens,
 		CacheWriteTokens: resp.Usage.CacheCreationInputTokens,
 		ReasoningTokens:  resp.Usage.OutputDetails.ThinkingTokens,
+		Speed:            resp.Usage.Speed,
 		Known:            true,
 	}
 }
@@ -131,20 +141,22 @@ func ExtractFromClaudeSSE(data []byte) Usage {
 		Type    string `json:"type"`
 		Message *struct {
 			Usage *struct {
-				InputTokens              int `json:"input_tokens"`
-				OutputTokens             int `json:"output_tokens"`
-				CacheReadInputTokens     int `json:"cache_read_input_tokens"`
-				CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
+				InputTokens              int    `json:"input_tokens"`
+				OutputTokens             int    `json:"output_tokens"`
+				CacheReadInputTokens     int    `json:"cache_read_input_tokens"`
+				CacheCreationInputTokens int    `json:"cache_creation_input_tokens"`
+				Speed                    string `json:"speed"`
 				OutputDetails            struct {
 					ThinkingTokens int `json:"thinking_tokens"`
 				} `json:"output_tokens_details"`
 			} `json:"usage"`
 		} `json:"message"`
 		Usage *struct {
-			InputTokens              int `json:"input_tokens"`
-			OutputTokens             int `json:"output_tokens"`
-			CacheReadInputTokens     int `json:"cache_read_input_tokens"`
-			CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
+			InputTokens              int    `json:"input_tokens"`
+			OutputTokens             int    `json:"output_tokens"`
+			CacheReadInputTokens     int    `json:"cache_read_input_tokens"`
+			CacheCreationInputTokens int    `json:"cache_creation_input_tokens"`
+			Speed                    string `json:"speed"`
 			OutputDetails            struct {
 				ThinkingTokens int `json:"thinking_tokens"`
 			} `json:"output_tokens_details"`
@@ -163,6 +175,7 @@ func ExtractFromClaudeSSE(data []byte) Usage {
 			CachedTokens:     u.CacheReadInputTokens,
 			CacheWriteTokens: u.CacheCreationInputTokens,
 			ReasoningTokens:  u.OutputDetails.ThinkingTokens,
+			Speed:            u.Speed,
 			Known:            true,
 		}
 	}
@@ -176,6 +189,7 @@ func ExtractFromClaudeSSE(data []byte) Usage {
 			CachedTokens:     u.CacheReadInputTokens,
 			CacheWriteTokens: u.CacheCreationInputTokens,
 			ReasoningTokens:  u.OutputDetails.ThinkingTokens,
+			Speed:            u.Speed,
 			Known:            true,
 		}
 	}
@@ -206,6 +220,9 @@ func ExtractFromGemini(data []byte) Usage {
 	}
 	if resp.UsageMetadata.ThoughtsTokenCount > 0 {
 		u.CompletionTokens += resp.UsageMetadata.ThoughtsTokenCount
+	}
+	if u.TotalTokens == 0 && (u.PromptTokens > 0 || u.CompletionTokens > 0) {
+		u.TotalTokens = u.PromptTokens + u.CompletionTokens
 	}
 	return u
 }

@@ -233,7 +233,7 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req ChatCompletionRequest
-	if err := json.Unmarshal(rawBody, &req); err != nil {
+	if err := unmarshalJSONNoDupKeys(rawBody, &req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
 		return
 	}

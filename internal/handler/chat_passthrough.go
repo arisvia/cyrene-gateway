@@ -160,7 +160,7 @@ func (s *Server) doPassthroughWith401Refresh(
 	return resp, nil
 }
 
-func (s *Server) newPassthroughUsageContext(r *http.Request, modelInfo model.ModelInfo, connID, endpoint string, start time.Time, status, turns int, prompt string) *usageContext {
+func (s *Server) newPassthroughUsageContext(r *http.Request, modelInfo model.ModelInfo, connID, authType, endpoint string, start time.Time, status, turns int, prompt string) *usageContext {
 	apiKeyID, apiKeyName := extractRequestAPIKeyIdentity(r)
 	return &usageContext{
 		Client:        detectClientAgent(r),
@@ -170,6 +170,7 @@ func (s *Server) newPassthroughUsageContext(r *http.Request, modelInfo model.Mod
 		Provider:      modelInfo.Provider,
 		Model:         modelInfo.Model,
 		ConnectionID:  connID,
+		AuthType:      authType,
 		APIKey:        extractRequestAPIKey(r),
 		APIKeyID:      apiKeyID,
 		APIKeyName:    apiKeyName,
@@ -493,6 +494,12 @@ func (s *Server) attemptResponsesPassthrough(
 		for k, v := range transport.Headers {
 			upReq.Header.Set(k, v)
 		}
+		if v := r.Header.Get("OpenAI-Service-Tier"); v != "" && upReq.Header.Get("OpenAI-Service-Tier") == "" {
+			upReq.Header.Set("OpenAI-Service-Tier", v)
+		}
+		if v := r.Header.Get("OpenAI-Beta"); v != "" && upReq.Header.Get("OpenAI-Beta") == "" {
+			upReq.Header.Set("OpenAI-Beta", v)
+		}
 		if modelInfo.Provider == "grok-cli" {
 			provider.ApplyGrokConversationHeaders(upReq, reqBody, conn)
 		}
@@ -542,7 +549,7 @@ func (s *Server) attemptResponsesPassthrough(
 	_ = s.DB.UpdateConnectionHealth(conn.ID, conn.Data)
 	s.publishRequestEvent(r, RequestEvent{Type: "upstream_connected", Provider: modelInfo.Provider, Model: modelInfo.Model, Status: "upstream_connected", Endpoint: endpoint})
 
-	uc := s.newPassthroughUsageContext(r, modelInfo, conn.ID, endpoint, start, resp.StatusCode, turns, prompt)
+	uc := s.newPassthroughUsageContext(r, modelInfo, conn.ID, conn.AuthType, endpoint, start, resp.StatusCode, turns, prompt)
 	isSSE := strings.Contains(resp.Header.Get("Content-Type"), "text/event-stream")
 
 	switch {
@@ -1005,7 +1012,7 @@ func (s *Server) tryNativeGeminiPassthrough(
 
 	workBody := cloneJSONMap(reqBody)
 	if modelEffort != "" {
-		injectGeminiEffortIfMissing(workBody, modelEffort)
+		injectGeminiEffortIfMissing(workBody, modelInfo.Model, modelEffort)
 	}
 	if keyObj != nil && keyObj.SystemPrompt != "" {
 		rtk.InjectSystemPrompt(workBody, "gemini", keyObj.SystemPrompt)
@@ -1101,7 +1108,7 @@ func (s *Server) tryNativeGeminiPassthrough(
 	return true
 }
 
-func injectGeminiEffortIfMissing(reqBody map[string]any, effort string) {
+func injectGeminiEffortIfMissing(reqBody map[string]any, modelName, effort string) {
 	gc, _ := reqBody["generationConfig"].(map[string]any)
 	if gc == nil {
 		gc = make(map[string]any)
@@ -1110,21 +1117,8 @@ func injectGeminiEffortIfMissing(reqBody map[string]any, effort string) {
 	if _, hasTC := gc["thinkingConfig"]; hasTC {
 		return
 	}
-	switch strings.ToLower(strings.TrimSpace(effort)) {
-	case "minimal":
-		gc["thinkingConfig"] = map[string]any{"thinkingBudget": 1024, "includeThoughts": true}
-	case "low":
-		gc["thinkingConfig"] = map[string]any{"thinkingBudget": 2048, "includeThoughts": true}
-	case "medium":
-		gc["thinkingConfig"] = map[string]any{"thinkingBudget": 8192, "includeThoughts": true}
-	case "high":
-		gc["thinkingConfig"] = map[string]any{"thinkingBudget": 16384, "includeThoughts": true}
-	case "max", "xhigh":
-		gc["thinkingConfig"] = map[string]any{"thinkingBudget": 32768, "includeThoughts": true}
-	case "adaptive":
-		gc["thinkingConfig"] = map[string]any{"thinkingBudget": -1, "includeThoughts": true}
-	case "none", "off":
-		gc["thinkingConfig"] = map[string]any{"thinkingBudget": 0}
+	if tc := translator.BuildGeminiThinkingConfig(modelName, effort); tc != nil {
+		gc["thinkingConfig"] = tc
 	}
 }
 
@@ -1201,7 +1195,7 @@ func (s *Server) attemptGeminiPassthrough(
 	_ = s.DB.UpdateConnectionHealth(conn.ID, conn.Data)
 	s.publishRequestEvent(r, RequestEvent{Type: "upstream_connected", Provider: modelInfo.Provider, Model: modelInfo.Model, Status: "upstream_connected", Endpoint: endpoint})
 
-	uc := s.newPassthroughUsageContext(r, modelInfo, conn.ID, endpoint, start, resp.StatusCode, turns, prompt)
+	uc := s.newPassthroughUsageContext(r, modelInfo, conn.ID, conn.AuthType, endpoint, start, resp.StatusCode, turns, prompt)
 	isSSE := strings.Contains(resp.Header.Get("Content-Type"), "text/event-stream")
 
 	switch {

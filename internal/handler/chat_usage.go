@@ -118,6 +118,8 @@ func (s *Server) recordUsage(uc *usageContext, u usage.Usage) {
 				CachedTokens:     u.CachedTokens,
 				CacheWriteTokens: u.CacheWriteTokens,
 				ReasoningTokens:  u.ReasoningTokens,
+				Speed:            u.Speed,
+				ServiceTier:      u.ServiceTier,
 			})
 			if res.Known {
 				entry.Cost = res.Cost
@@ -172,6 +174,12 @@ func (s *Server) recordUsage(uc *usageContext, u usage.Usage) {
 	}
 	if u.ReasoningTokens > 0 {
 		meta["reasoning_tokens"] = u.ReasoningTokens
+	}
+	if u.Speed != "" {
+		meta["speed"] = u.Speed
+	}
+	if u.ServiceTier != "" {
+		meta["service_tier"] = u.ServiceTier
 	}
 	if len(meta) > 0 {
 		b, _ := json.Marshal(meta)
@@ -239,6 +247,12 @@ func (s *Server) recordUsage(uc *usageContext, u usage.Usage) {
 	}
 	if u.ReasoningTokens > 0 {
 		rdData["reasoningTokens"] = u.ReasoningTokens
+	}
+	if u.Speed != "" {
+		rdData["speed"] = u.Speed
+	}
+	if u.ServiceTier != "" {
+		rdData["serviceTier"] = u.ServiceTier
 	}
 	rdBytes, _ := json.Marshal(rdData)
 	if err := s.DB.SaveRequestDetail(&db.RequestDetail{

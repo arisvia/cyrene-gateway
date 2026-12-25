@@ -51,6 +51,12 @@ func (s *Server) applyTokenSaver(bodyMap map[string]any, format, providerID, req
 		return
 	}
 
+	if format == "anthropic" && hasSignedAnthropicThinking(bodyMap) {
+		slog.Debug("Skipping TokenSaver on Anthropic request with signed thinking blocks to preserve prefix binding",
+			slog.String("provider", providerID), slog.String("model", resolvedModel))
+		return
+	}
+
 	rtkEnabled := settings.RTKEnabled
 	if len(req) > 0 && req[0] != nil {
 		if val := req[0].Header.Get("X-Cyrene-Tool-Slimmer"); val != "" {
@@ -111,5 +117,54 @@ func (s *Server) applyLoopGuard(bodyMap map[string]any, rawBody []byte, format, 
 	if !s.loopGuardEnabledFor(providerID, reqModel, resolvedModel, bodyModel) {
 		return
 	}
+	if format == "anthropic" && hasSignedAnthropicThinking(bodyMap) {
+		slog.Debug("Skipping LoopGuard on Anthropic request with signed thinking blocks to preserve prefix binding",
+			slog.String("provider", providerID), slog.String("model", resolvedModel))
+		return
+	}
 	provider.ApplyLoopGuard(bodyMap, rawBody, format, hasTools)
+}
+
+// hasSignedAnthropicThinking reports whether an Anthropic Messages body carries signed
+// thinking or redacted_thinking blocks whose prefix must not be rewritten (Claude 5.2/5.6
+// rejects modified prefixes with HTTP 400 unless prefix_mismatch_behavior is "drop_block").
+func hasSignedAnthropicThinking(bodyMap map[string]any) bool {
+	if th, ok := bodyMap["thinking"].(map[string]any); ok {
+		if bb, ok := th["block_binding"].(map[string]any); ok {
+			if beh, _ := bb["prefix_mismatch_behavior"].(string); strings.EqualFold(beh, "drop_block") {
+				return false
+			}
+		}
+	}
+	msgs, ok := bodyMap["messages"].([]any)
+	if !ok {
+		return false
+	}
+	for _, raw := range msgs {
+		msg, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		blocks, ok := msg["content"].([]any)
+		if !ok {
+			continue
+		}
+		for _, bRaw := range blocks {
+			block, ok := bRaw.(map[string]any)
+			if !ok {
+				continue
+			}
+			bType, _ := block["type"].(string)
+			if bType == "thinking" {
+				if sig, _ := block["signature"].(string); strings.TrimSpace(sig) != "" {
+					return true
+				}
+			} else if bType == "redacted_thinking" {
+				if data, _ := block["data"].(string); strings.TrimSpace(data) != "" {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }

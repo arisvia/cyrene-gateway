@@ -502,6 +502,10 @@ type CostInput struct {
 	// ReasoningTokens is visibility-only; output is normally billed at the plain output
 	// rate.
 	ReasoningTokens int
+	// Speed is Anthropic's usage.speed ("fast" bills at 2x base rates).
+	Speed string
+	// ServiceTier is OpenAI/Gemini's response.service_tier ("flex"=0.5x, "priority"/"fast"=2x).
+	ServiceTier string
 }
 
 // CostResult is a priced request. Known is false when no rate card matched, in
@@ -553,6 +557,22 @@ func EstimateCost(p ModelPrice, in CostInput) CostResult {
 	source := "models.dev"
 	if tier != nil {
 		source = fmt.Sprintf("models.dev:> %d", tier.Size)
+	}
+	if strings.EqualFold(in.Speed, "fast") {
+		total *= 2.0
+		source += ":fast"
+	} else {
+		switch strings.ToLower(strings.TrimSpace(in.ServiceTier)) {
+		case "flex":
+			total *= 0.5
+			source += ":flex"
+		case "priority":
+			total *= 2.0
+			source += ":priority"
+		case "fast":
+			total *= 2.0
+			source += ":fast"
+		}
 	}
 	return CostResult{Cost: total, Known: true, Price: p, Tier: tier, Source: source}
 }

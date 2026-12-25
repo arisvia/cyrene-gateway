@@ -915,21 +915,8 @@ func openAIToGemini(model string, body map[string]any, stream bool) (map[string]
 	}
 	// Support reasoning_effort & thinking config for Gemini
 	if effort, ok := body["reasoning_effort"].(string); ok && effort != "" {
-		switch strings.ToLower(effort) {
-		case "minimal":
-			genConfig["thinkingConfig"] = map[string]any{"thinkingBudget": 1024, "includeThoughts": true}
-		case "low":
-			genConfig["thinkingConfig"] = map[string]any{"thinkingBudget": 2048, "includeThoughts": true}
-		case "medium":
-			genConfig["thinkingConfig"] = map[string]any{"thinkingBudget": 8192, "includeThoughts": true}
-		case "high":
-			genConfig["thinkingConfig"] = map[string]any{"thinkingBudget": 16384, "includeThoughts": true}
-		case "max", "xhigh":
-			genConfig["thinkingConfig"] = map[string]any{"thinkingBudget": 32768, "includeThoughts": true}
-		case "adaptive":
-			genConfig["thinkingConfig"] = map[string]any{"thinkingBudget": -1, "includeThoughts": true}
-		case "none", "off":
-			genConfig["thinkingConfig"] = map[string]any{"thinkingBudget": 0}
+		if tc := BuildGeminiThinkingConfig(model, effort); tc != nil {
+			genConfig["thinkingConfig"] = tc
 		}
 	} else if tc, ok := body["thinking_config"].(map[string]any); ok {
 		genConfig["thinkingConfig"] = tc
@@ -937,7 +924,24 @@ func openAIToGemini(model string, body map[string]any, stream bool) (map[string]
 		genConfig["thinkingConfig"] = tc
 	}
 	if tc, ok := genConfig["thinkingConfig"].(map[string]any); ok {
-		if budget := anyToInt(tc["thinkingBudget"]); budget > 0 {
+		budget := anyToInt(tc["thinkingBudget"])
+		if budget == 0 {
+			if lvl, ok := tc["thinkingLevel"].(string); ok {
+				switch strings.ToUpper(strings.TrimSpace(lvl)) {
+				case "MINIMAL":
+					budget = 1024
+				case "LOW":
+					budget = 2048
+				case "MEDIUM":
+					budget = 8192
+				case "HIGH":
+					budget = 16384
+				case "XHIGH":
+					budget = 32768
+				}
+			}
+		}
+		if budget > 0 {
 			if anyToInt(genConfig["maxOutputTokens"]) <= budget {
 				genConfig["maxOutputTokens"] = budget + 4096
 			}
@@ -1246,6 +1250,57 @@ func normalizeGeminiContents(contents []any, targetModel ...string) []any {
 		}
 	}
 	return out
+}
+
+// BuildGeminiThinkingConfig maps a normalized reasoning effort string to a Gemini
+// thinkingConfig object. Gemini 4.x / Helium models reject thinkingBudget with HTTP 400
+// and require thinkingLevel; earlier Gemini models use thinkingBudget.
+func BuildGeminiThinkingConfig(model, effort string) map[string]any {
+	e := strings.ToLower(strings.TrimSpace(effort))
+	if e == "" {
+		return nil
+	}
+	if isGeminiThinkingLevelModel(model) {
+		switch e {
+		case "minimal":
+			return map[string]any{"thinkingLevel": "MINIMAL", "includeThoughts": true}
+		case "low":
+			return map[string]any{"thinkingLevel": "LOW", "includeThoughts": true}
+		case "medium", "adaptive":
+			return map[string]any{"thinkingLevel": "MEDIUM", "includeThoughts": true}
+		case "high":
+			return map[string]any{"thinkingLevel": "HIGH", "includeThoughts": true}
+		case "max", "xhigh":
+			return map[string]any{"thinkingLevel": "XHIGH", "includeThoughts": true}
+		case "none", "off":
+			return nil
+		default:
+			return nil
+		}
+	}
+	switch e {
+	case "minimal":
+		return map[string]any{"thinkingBudget": 1024, "includeThoughts": true}
+	case "low":
+		return map[string]any{"thinkingBudget": 2048, "includeThoughts": true}
+	case "medium":
+		return map[string]any{"thinkingBudget": 8192, "includeThoughts": true}
+	case "high":
+		return map[string]any{"thinkingBudget": 16384, "includeThoughts": true}
+	case "max", "xhigh":
+		return map[string]any{"thinkingBudget": 32768, "includeThoughts": true}
+	case "adaptive":
+		return map[string]any{"thinkingBudget": -1, "includeThoughts": true}
+	case "none", "off":
+		return map[string]any{"thinkingBudget": 0}
+	default:
+		return nil
+	}
+}
+
+func isGeminiThinkingLevelModel(model string) bool {
+	m := strings.ToLower(strings.TrimSpace(model))
+	return isGemini4Model(m) || strings.Contains(m, "gemini-helium")
 }
 
 func isGemini4Model(model string) bool {
