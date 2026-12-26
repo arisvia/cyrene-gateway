@@ -2,6 +2,15 @@
 
 所有显著变更记录于此。格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本遵循[语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.17.1] - 2026-12-26
+
+### Added
+- **统一上游限流重置时间解析与模型级冷却**：新增 `ParseRetryReset` 统一提取 HTTP 限流响应头（`Retry-After`、`anthropic-ratelimit-*-reset`、`x-ratelimit-reset-*`）与 JSON 响应体（`resetAt` / `extra.resetAt`、`retryAfterSeconds`、`retryDelay` 等）中的重置时间并夹紧至 `[1s, 24h]`；对明确按模型限流的响应（如 CodeBuddy `6004`）自动落盘至 `modelLock_<model>`，避免锁死同账号下其他可用模型。
+- **四大下游协议错误与限流响应标准化**：统一 `OpenAI Chat`、`OpenAI Responses`（含 `/compact`）、`Anthropic Messages` 与 `Google Gemini` 的原生透传、via-Chat 适配、Combo 与 Embeddings 链路，在 `429`/`503`/`529` 时自动补齐 `Retry-After`（上限 `300s`）与精确 `X-RateLimit-Reset` 响应头，并将非标准上游错误体转换为对应下游协议的标准错误结构及 `reset_at` 字段。
+
+### Changed
+- **更新上游 OAuth / CLI 指纹基线**：同步更新 `ClaudeCodeVersionFloor`（`2.1.358`）、`GrokCLIVersionFloor`（`1.0.116`）、`KimiCLIVersionFloor`（`2.11.0`）、`CodebuddyVersionFloor`（`2.192.0`）、`QoderCLIVersionFloor`（`1.2.6`）以及 GitHub Copilot 默认指纹（`CopilotChatVersionDefault` `0.43.0`、`CopilotVSCodeVersionDefault` `1.151.1`）。
+
 ## [1.17.0] - 2026-12-25
 
 ### Added

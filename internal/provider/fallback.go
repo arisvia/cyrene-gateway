@@ -2,6 +2,7 @@ package provider
 
 import (
 	"encoding/json"
+	"net/http"
 	"slices"
 	"sort"
 	"strconv"
@@ -574,18 +575,41 @@ func isOAuthConnection(c *model.ProviderConnection) bool {
 
 // ApplyErrorState updates a connection's data after an upstream error.
 func ApplyErrorState(conn *model.ProviderConnection, status int, errorText string) {
-	result := CheckFallbackError(status, errorText, conn.Data.BackoffLevel)
+	ApplyErrorStateWithContext(conn, "", status, nil, errorText)
+}
 
-	if result.Cooldown > 0 {
-		conn.Data.RateLimitedUntil = time.Now().Add(result.Cooldown).UTC().Format(time.RFC3339)
+// ApplyErrorStateWithContext updates a connection's cooldown or model-scoped lock using
+// upstream status, response headers, and body. When the upstream explicitly scopes a rate
+// limit to the requested model (e.g. CodeBuddy 6004), it locks only that model and
+// returns the providerSpecificData patch to persist, leaving sibling models on the same
+// account unaffected.
+func ApplyErrorStateWithContext(conn *model.ProviderConnection, modelName string, status int, headers http.Header, errorText string) map[string]any {
+	result := CheckFallbackError(status, errorText, conn.Data.BackoffLevel)
+	cooldown := result.Cooldown
+	if result.ShouldFallback {
+		if parsedWait, _ := ParseRetryReset(headers, errorText, time.Now()); parsedWait > cooldown {
+			cooldown = parsedWait
+		}
+	}
+
+	if modelName != "" && cooldown > 0 && IsModelScopedRateLimit(status, errorText) {
+		SetModelLock(conn, modelName, cooldown)
+		conn.Data.LastError = errorText
+		key := modelLockPrefix + modelName
+		return map[string]any{key: conn.Data.ProviderSpecificData[key]}
+	}
+
+	if cooldown > 0 {
+		conn.Data.RateLimitedUntil = time.Now().Add(cooldown).UTC().Format(time.RFC3339)
 	}
 	if result.NewBackoffLevel > 0 {
 		conn.Data.BackoffLevel = result.NewBackoffLevel
-	} else if result.Cooldown > 0 {
+	} else if cooldown > 0 {
 		conn.Data.BackoffLevel = 0
 	}
 	conn.Data.LastError = errorText
 	conn.Data.TestStatus = "error"
+	return nil
 }
 
 // ResetAccountState clears cooldown and backoff after a successful request.

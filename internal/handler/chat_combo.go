@@ -300,7 +300,7 @@ func (s *Server) handleComboChat(w http.ResponseWriter, r *http.Request, req Cha
 			lastStatus = resp.StatusCode
 			lastError = string(errBody)
 
-			provider.ApplyErrorState(conn, resp.StatusCode, string(errBody))
+			s.applyUpstreamErrorState(conn, modelInfo.Model, resp.StatusCode, resp.Header, string(errBody))
 			s.parkAntigravityQuota(conn, modelInfo.Model, modelInfo.Model, resp.StatusCode, string(errBody))
 			s.DB.UpdateConnectionHealth(conn.ID, conn.Data)
 			// Account-scoped failures (quota, throttle, 5xx) get the next account on the
@@ -350,7 +350,7 @@ func (s *Server) handleComboChat(w http.ResponseWriter, r *http.Request, req Cha
 		lastError = "all combo models unavailable"
 	}
 	s.recordComboFailure(r, combo.Name, lastStatus, lastError, start, extractPromptSummary(req.Messages))
-	writeJSON(w, lastStatus, map[string]string{"error": lastError})
+	writeUpstreamError(w, "openai", lastStatus, []byte(lastError), "", "", nil)
 }
 
 // resolveModelCostFactor resolves the relative cost factor for a model.

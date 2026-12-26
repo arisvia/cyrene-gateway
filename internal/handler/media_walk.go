@@ -62,7 +62,7 @@ func (s *Server) attemptMediaRequest(
 		errBody, _ := io.ReadAll(upResp.Body)
 		upResp.Body.Close()
 		slog.Warn("Media upstream error response", "status", upResp.StatusCode, "provider", providerID, "model", modelName)
-		provider.ApplyErrorState(conn, upResp.StatusCode, string(errBody))
+		s.applyUpstreamErrorState(conn, modelName, upResp.StatusCode, upResp.Header, string(errBody))
 		// Park only the engine's quota pool: image/search exhaustion must not melt down
 		// the same account's Claude pool, or vice versa.
 		s.parkAntigravityQuota(conn, modelName, modelName, upResp.StatusCode, string(errBody))

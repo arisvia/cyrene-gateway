@@ -75,7 +75,7 @@ func (a *anthropicResponseAdapter) Write(p []byte) (int, error) {
 		a.WriteHeader(a.statusCode)
 	}
 	if a.statusCode < 200 || a.statusCode >= 300 {
-		return a.w.Write(anthropicErrorEnvelope(a.statusCode, p))
+		return a.w.Write(normalizeErrorBody("anthropic", a.statusCode, p, "", parseResetHeader(a.w.Header())))
 	}
 
 	if a.isSSE {

@@ -29,15 +29,15 @@ const (
 
 // Verified baseline releases (2026-12).
 const (
-	ClaudeCodeVersionFloor = "2.1.354"
-	GrokCLIVersionFloor    = "1.0.77"
-	KimiCLIVersionFloor    = "2.6.2"
-	CodebuddyVersionFloor  = "2.186.0"
-	QoderCLIVersionFloor   = "1.1.101"
+	ClaudeCodeVersionFloor = "2.1.358"
+	GrokCLIVersionFloor    = "1.0.116"
+	KimiCLIVersionFloor    = "2.11.0"
+	CodebuddyVersionFloor  = "2.192.0"
+	QoderCLIVersionFloor   = "1.2.6"
 	OpenCodeVersionFloor   = "1.19.6"
 
-	CopilotChatVersionDefault   = "0.38.0"
-	CopilotVSCodeVersionDefault = "1.110.0"
+	CopilotChatVersionDefault   = "0.43.0"
+	CopilotVSCodeVersionDefault = "1.151.1"
 	CopilotAPIVersionDefault    = "2025-04-01"
 )
 

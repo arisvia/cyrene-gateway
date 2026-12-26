@@ -86,7 +86,7 @@ func (s *Server) handleResponsesCompact(w http.ResponseWriter, r *http.Request) 
 		conn = s.selectAvailableConnection(activeConns, modelInfo.Model, nil, sessionKey)
 	}
 	if conn == nil {
-		writePoolUnavailable503(w, fmt.Sprintf("all accounts rate-limited for provider: %s", modelInfo.Provider), activeConns)
+		writePoolUnavailable503ForModel(w, fmt.Sprintf("all accounts rate-limited for provider: %s", modelInfo.Provider), activeConns, modelInfo.Model)
 		return
 	}
 	s.tryRefreshToken(conn)
@@ -130,14 +130,10 @@ func (s *Server) handleResponsesCompact(w http.ResponseWriter, r *http.Request) 
 	}
 
 	if lastStatus == 0 {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
-			"error": fmt.Sprintf("no eligible accounts for provider: %s", modelInfo.Provider),
-		})
+		writePoolUnavailable503ForModel(w, fmt.Sprintf("no eligible accounts for provider: %s", modelInfo.Provider), activeConns, modelInfo.Model)
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(lastStatus)
-	w.Write(wrapErrorWithHint(lastStatus, lastBody, modelInfo.Provider))
+	writeUpstreamError(w, "openai", lastStatus, lastBody, modelInfo.Provider, modelInfo.Model, activeConns)
 }
 
 func buildResponsesCompactURL(baseURL string) string {
@@ -218,15 +214,12 @@ func (s *Server) attemptResponsesCompact(
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		provider.ApplyErrorState(conn, resp.StatusCode, string(body))
-		_ = s.DB.UpdateConnectionHealth(conn.ID, conn.Data)
+		s.applyUpstreamErrorState(conn, modelInfo.Model, resp.StatusCode, resp.Header, string(body))
 		s.recordPassthroughError(r, modelInfo, conn.ID, endpoint, start, resp.StatusCode, body, turns, prompt)
 		if provider.CheckFallbackError(resp.StatusCode, string(body), conn.Data.BackoffLevel).ShouldFallback {
 			return true, resp.StatusCode, body
 		}
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(resp.StatusCode)
-		w.Write(wrapErrorWithHint(resp.StatusCode, body, modelInfo.Provider))
+		writeUpstreamError(w, "openai", resp.StatusCode, body, modelInfo.Provider, modelInfo.Model, nil)
 		return false, 0, nil
 	}
 

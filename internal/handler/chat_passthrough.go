@@ -319,7 +319,7 @@ func (s *Server) tryNativeResponsesPassthrough(
 		if hasNonNativeActive {
 			return false
 		}
-		writePoolUnavailable503(w, fmt.Sprintf("all accounts rate-limited for provider: %s", modelInfo.Provider), nativeConns)
+		writePoolUnavailable503ForModel(w, fmt.Sprintf("all accounts rate-limited for provider: %s", modelInfo.Provider), nativeConns, modelInfo.Model)
 		return true
 	}
 	s.tryRefreshToken(conn)
@@ -415,14 +415,10 @@ func (s *Server) tryNativeResponsesPassthrough(
 		return false
 	}
 	if lastStatus == 0 {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
-			"error": fmt.Sprintf("no eligible accounts for provider: %s", modelInfo.Provider),
-		})
+		writePoolUnavailable503ForModel(w, fmt.Sprintf("no eligible accounts for provider: %s", modelInfo.Provider), nativeConns, modelInfo.Model)
 		return true
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(lastStatus)
-	w.Write(wrapErrorWithHint(lastStatus, lastBody, modelInfo.Provider))
+	writeUpstreamError(w, "openai", lastStatus, lastBody, modelInfo.Provider, modelInfo.Model, nativeConns)
 	return true
 }
 
@@ -533,15 +529,12 @@ func (s *Server) attemptResponsesPassthrough(
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		provider.ApplyErrorState(conn, resp.StatusCode, string(body))
-		_ = s.DB.UpdateConnectionHealth(conn.ID, conn.Data)
+		s.applyUpstreamErrorState(conn, modelInfo.Model, resp.StatusCode, resp.Header, string(body))
 		s.recordPassthroughError(r, modelInfo, conn.ID, endpoint, start, resp.StatusCode, body, turns, prompt)
 		if provider.CheckFallbackError(resp.StatusCode, string(body), conn.Data.BackoffLevel).ShouldFallback {
 			return true, resp.StatusCode, body
 		}
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(resp.StatusCode)
-		w.Write(wrapErrorWithHint(resp.StatusCode, body, modelInfo.Provider))
+		writeUpstreamError(w, "openai", resp.StatusCode, body, modelInfo.Provider, modelInfo.Model, nil)
 		return false, 0, nil
 	}
 
@@ -1002,7 +995,7 @@ func (s *Server) tryNativeGeminiPassthrough(
 		if hasNonNativeActive {
 			return false
 		}
-		writePoolUnavailable503(w, fmt.Sprintf("all accounts rate-limited for provider: %s", modelInfo.Provider), nativeConns)
+		writeGeminiPoolUnavailable503(w, fmt.Sprintf("all accounts rate-limited for provider: %s", modelInfo.Provider), nativeConns, modelInfo.Model)
 		return true
 	}
 	s.tryRefreshToken(conn)
@@ -1097,14 +1090,10 @@ func (s *Server) tryNativeGeminiPassthrough(
 		return false
 	}
 	if lastStatus == 0 {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
-			"error": fmt.Sprintf("no eligible accounts for provider: %s", modelInfo.Provider),
-		})
+		writeGeminiPoolUnavailable503(w, fmt.Sprintf("no eligible accounts for provider: %s", modelInfo.Provider), nativeConns, modelInfo.Model)
 		return true
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(lastStatus)
-	w.Write(wrapErrorWithHint(lastStatus, lastBody, modelInfo.Provider))
+	writeUpstreamError(w, "gemini", lastStatus, lastBody, modelInfo.Provider, modelInfo.Model, nativeConns)
 	return true
 }
 
@@ -1179,15 +1168,12 @@ func (s *Server) attemptGeminiPassthrough(
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		provider.ApplyErrorState(conn, resp.StatusCode, string(body))
-		_ = s.DB.UpdateConnectionHealth(conn.ID, conn.Data)
+		s.applyUpstreamErrorState(conn, modelInfo.Model, resp.StatusCode, resp.Header, string(body))
 		s.recordPassthroughError(r, modelInfo, conn.ID, endpoint, start, resp.StatusCode, body, turns, prompt)
 		if provider.CheckFallbackError(resp.StatusCode, string(body), conn.Data.BackoffLevel).ShouldFallback {
 			return true, resp.StatusCode, body
 		}
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(resp.StatusCode)
-		w.Write(wrapErrorWithHint(resp.StatusCode, body, modelInfo.Provider))
+		writeUpstreamError(w, "gemini", resp.StatusCode, body, modelInfo.Provider, modelInfo.Model, nil)
 		return false, 0, nil
 	}
 

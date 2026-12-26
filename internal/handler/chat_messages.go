@@ -188,7 +188,7 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 			s.handleMessagesViaChat(w, r, reqBody, modelStr, stream, effortOverride)
 			return
 		}
-		setPoolRetryAfter(w, nativeConns)
+		setPoolRetryAfterForModel(w, nativeConns, modelInfo.Model)
 		writeAnthropicError(w, http.StatusServiceUnavailable, fmt.Sprintf("all accounts rate-limited for provider: %s", modelInfo.Provider))
 		return
 	}
@@ -266,13 +266,11 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if lastStatus == 0 {
-		setPoolRetryAfter(w, nativeConns)
+		setPoolRetryAfterForModel(w, nativeConns, modelInfo.Model)
 		writeAnthropicError(w, http.StatusServiceUnavailable, fmt.Sprintf("no eligible accounts for provider: %s", modelInfo.Provider))
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(lastStatus)
-	w.Write(wrapErrorWithHint(lastStatus, lastBody, modelInfo.Provider))
+	writeUpstreamError(w, "anthropic", lastStatus, lastBody, modelInfo.Provider, modelInfo.Model, nativeConns)
 }
 
 // attemptMessagesPassthrough runs one native Anthropic passthrough; retryable=true means
@@ -349,8 +347,7 @@ func (s *Server) attemptMessagesPassthrough(
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 		slog.Warn("Messages upstream error response", "status", resp.StatusCode, "provider", modelInfo.Provider, "body", string(errBody))
-		provider.ApplyErrorState(conn, resp.StatusCode, string(errBody))
-		s.DB.UpdateConnectionHealth(conn.ID, conn.Data)
+		s.applyUpstreamErrorState(conn, modelInfo.Model, resp.StatusCode, resp.Header, string(errBody))
 
 		latencyMs := int(time.Since(start).Milliseconds())
 		if latencyMs < 0 {
@@ -392,9 +389,7 @@ func (s *Server) attemptMessagesPassthrough(
 		if provider.CheckFallbackError(resp.StatusCode, string(errBody), conn.Data.BackoffLevel).ShouldFallback {
 			return true, resp.StatusCode, errBody
 		}
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(resp.StatusCode)
-		w.Write(wrapErrorWithHint(resp.StatusCode, errBody, modelInfo.Provider))
+		writeUpstreamError(w, "anthropic", resp.StatusCode, errBody, modelInfo.Provider, modelInfo.Model, nil)
 		return false, 0, nil
 	}
 

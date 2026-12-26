@@ -470,21 +470,19 @@ func (s *Server) handleSingleModelChat(w http.ResponseWriter, r *http.Request, r
 		if len(tried) == 0 {
 			reason := fmt.Sprintf("all accounts rate-limited for provider: %s", modelInfo.Provider)
 			s.saveAbandonedRequestDetail(r, req, modelInfo, "", endpoint, startedAt, http.StatusServiceUnavailable, reason)
-			writePoolUnavailable503(w, reason, conns)
+			writePoolUnavailable503ForModel(w, reason, conns, modelInfo.Model)
 			return
 		}
 		// All attempts failed without an HTTP status (specialized executors emit their
 		// own terminal frames or a bare retryable flag).
 		reason := fmt.Sprintf("all accounts unavailable for provider: %s", modelInfo.Provider)
 		s.saveAbandonedRequestDetail(r, req, modelInfo, lastConnID, endpoint, startedAt, http.StatusServiceUnavailable, reason)
-		writePoolUnavailable503(w, reason, conns)
+		writePoolUnavailable503ForModel(w, reason, conns, modelInfo.Model)
 		return
 	}
 	// Every account failed the same way: surface the last upstream error.
 	s.saveAbandonedRequestDetail(r, req, modelInfo, lastConnID, resolveRequestEndpoint(r, "/v1/chat/completions"), startedAt, lastStatus, strings.TrimSpace(string(lastBody)))
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(lastStatus)
-	w.Write(wrapErrorWithHint(lastStatus, lastBody, lastProvider))
+	writeUpstreamError(w, "openai", lastStatus, lastBody, lastProvider, modelInfo.Model, conns)
 }
 
 // saveAbandonedRequestDetail writes the 请求明细 row for never-served requests (no
@@ -679,8 +677,7 @@ func (s *Server) attemptSingleModelChat(
 			slog.Int("status", resp.StatusCode),
 			slog.String("body", string(errBody)),
 		)
-		provider.ApplyErrorState(conn, resp.StatusCode, string(errBody))
-		s.DB.UpdateConnectionHealth(conn.ID, conn.Data)
+		s.applyUpstreamErrorState(conn, modelInfo.Model, resp.StatusCode, resp.Header, string(errBody))
 		// Record failed request detail for observability in "请求明细"
 		latencyMs := int(time.Since(start).Milliseconds())
 		if latencyMs < 0 {
@@ -722,10 +719,7 @@ func (s *Server) attemptSingleModelChat(
 		if provider.CheckFallbackError(resp.StatusCode, string(errBody), conn.Data.BackoffLevel).ShouldFallback {
 			return true, resp.StatusCode, errBody
 		}
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(resp.StatusCode)
-		// Wrap error with actionable hint
-		w.Write(wrapErrorWithHint(resp.StatusCode, errBody, modelInfo.Provider))
+		writeUpstreamError(w, "openai", resp.StatusCode, errBody, modelInfo.Provider, modelInfo.Model, nil)
 		return false, 0, nil
 	}
 

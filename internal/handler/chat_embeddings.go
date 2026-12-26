@@ -121,7 +121,7 @@ func (s *Server) handleEmbeddings(w http.ResponseWriter, r *http.Request) {
 
 	conn := s.selectAvailableConnection(conns, modelInfo.Model, nil, "")
 	if conn == nil {
-		writePoolUnavailable503(w, "all accounts rate-limited", conns)
+		writePoolUnavailable503ForModel(w, "all accounts rate-limited", conns, modelInfo.Model)
 		return
 	}
 	s.tryRefreshToken(conn)
@@ -192,8 +192,7 @@ func (s *Server) handleEmbeddings(w http.ResponseWriter, r *http.Request) {
 	if resp.StatusCode >= 400 {
 		errBody, _ := io.ReadAll(resp.Body)
 		resp.Body = io.NopCloser(bytes.NewReader(errBody))
-		provider.ApplyErrorState(conn, resp.StatusCode, string(errBody))
-		s.DB.UpdateConnectionHealth(conn.ID, conn.Data)
+		s.applyUpstreamErrorState(conn, modelInfo.Model, resp.StatusCode, resp.Header, string(errBody))
 	} else {
 		// Success clears any throttle/backoff/error state persisted earlier, as every
 		// sibling path does.

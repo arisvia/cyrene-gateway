@@ -69,7 +69,10 @@ func (a *geminiResponseAdapter) WriteHeader(statusCode int) {
 
 func (a *geminiResponseAdapter) Write(p []byte) (int, error) {
 	if a.statusCode < 200 || a.statusCode >= 300 {
-		return a.w.Write(p)
+		if !a.headerWritten {
+			a.WriteHeader(a.statusCode)
+		}
+		return a.w.Write(normalizeErrorBody("gemini", a.statusCode, p, "", parseResetHeader(a.w.Header())))
 	}
 
 	if a.isStream {
