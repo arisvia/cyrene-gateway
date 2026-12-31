@@ -276,7 +276,7 @@ func (s *Server) handleAntigravityChat(
 
 	if resp.StatusCode != http.StatusOK {
 		respBody, _ := io.ReadAll(resp.Body)
-		provider.ApplyErrorState(conn, resp.StatusCode, string(respBody))
+		s.applyUpstreamErrorState(conn, modelInfo.Model, resp.StatusCode, resp.Header, string(respBody))
 		// Antigravity quota is POOL-scoped (Claude&GPT / Gemini / Gemini-4-Argon are
 		// separate windows): park only this pool's models, not a global 15-min
 		// RateLimitedUntil.

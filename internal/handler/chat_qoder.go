@@ -948,10 +948,7 @@ func normalizeQoderFailure(data string) (int, string) {
 
 func (s *Server) persistQoderFailure(r *http.Request, providerName, modelName string, conn *model.ProviderConnection, endpoint string, start time.Time, statusCode int, errText, errDetail, prompt string, turns int) {
 	if conn != nil {
-		provider.ApplyErrorState(conn, statusCode, errText)
-		if s.DB != nil {
-			_ = s.DB.UpdateConnectionHealth(conn.ID, conn.Data)
-		}
+		s.applyUpstreamErrorState(conn, modelName, statusCode, nil, errText)
 	}
 	latencyMs := int(time.Since(start).Milliseconds())
 	if latencyMs < 0 {
@@ -1028,10 +1025,11 @@ func (s *Server) tryQoderPreHeaderFailover(r *http.Request, uc *usageContext, co
 func (s *Server) writeQoderFailure(w http.ResponseWriter, conn *model.ProviderConnection, uc *usageContext, data string, stream bool) {
 	status, data := normalizeQoderFailure(data)
 	if conn != nil {
-		provider.ApplyErrorState(conn, status, data)
-		if s.DB != nil {
-			_ = s.DB.UpdateConnectionHealth(conn.ID, conn.Data)
+		modelName := ""
+		if uc != nil {
+			modelName = uc.Model
 		}
+		s.applyUpstreamErrorState(conn, modelName, status, nil, data)
 	}
 	if uc != nil {
 		uc.Status = status

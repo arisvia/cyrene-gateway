@@ -158,6 +158,18 @@ func sessionSystemText(bodyMap map[string]any) string {
 	if ins, ok := bodyMap["instructions"].(string); ok {
 		return ins
 	}
+	// Gemini REST / google-genai SDK systemInstruction / system_instruction
+	for _, k := range []string{"systemInstruction", "system_instruction"} {
+		if raw, ok := bodyMap[k]; ok {
+			if sysMap, ok := raw.(map[string]any); ok {
+				if t := joinTextBlocks(sysMap["parts"]); t != "" {
+					return t
+				}
+			} else if t := joinTextBlocks(raw); t != "" {
+				return t
+			}
+		}
+	}
 	msgs, _ := bodyMap["messages"].([]any)
 	for _, m := range msgs {
 		msgMap, ok := m.(map[string]any)
@@ -229,6 +241,21 @@ func FirstUserText(bodyMap map[string]any) string {
 					return txt
 				}
 				if txt, ok := itemMap["text"].(string); ok && strings.TrimSpace(txt) != "" {
+					return txt
+				}
+			}
+		}
+	}
+	// Gemini native contents: [{role: "user", parts: [{text: "..."}]}]
+	if contents, ok := bodyMap["contents"].([]any); ok && len(contents) > 0 {
+		for _, c := range contents {
+			cm, ok := c.(map[string]any)
+			if !ok {
+				continue
+			}
+			role, _ := cm["role"].(string)
+			if role == "" || strings.EqualFold(role, "user") {
+				if txt := joinTextBlocks(cm["parts"]); txt != "" {
 					return txt
 				}
 			}

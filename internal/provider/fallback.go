@@ -384,13 +384,45 @@ func SelectCredential(conns []model.ProviderConnection, modelName string, exclud
 // API keys. Only the first priority tier with eligible connections serves, rotating
 // round-robin inside it so equal-priority accounts share load.
 func SelectCredentialWithQuota(conns []model.ProviderConnection, modelName string, excludeIDs map[string]bool, quotaFn QuotaChecker) *model.ProviderConnection {
-	pool := eligiblePool(conns, modelName, excludeIDs, quotaFn, time.Now())
-	return pickFromPool(pool)
+	now := time.Now()
+	pool := eligiblePool(conns, modelName, excludeIDs, quotaFn, now)
+	return acquireCandidate(pool, nil, modelName, now)
+}
+
+// acquireCandidate picks a connection from pool (preferring preferred if non-nil) and
+// enforces Half-Open single-probe admission on recovering connections and open provider
+// circuits so concurrent traffic cannot stampede a freshly recovered credential.
+func acquireCandidate(pool []*model.ProviderConnection, preferred *model.ProviderConnection, modelName string, now time.Time) *model.ProviderConnection {
+	if len(pool) == 0 {
+		return nil
+	}
+	if !TryAcquireProviderCircuitProbe(pool[0].Provider, now) {
+		return nil
+	}
+	first := preferred
+	if first == nil {
+		first = pickFromPool(pool)
+	}
+	if first != nil && TryAcquireHalfOpenProbe(first, modelName, now) {
+		return first
+	}
+	for _, c := range pool {
+		if c == first {
+			continue
+		}
+		if TryAcquireHalfOpenProbe(c, modelName, now) {
+			return c
+		}
+	}
+	return nil
 }
 
 // eligiblePool returns the first priority tier (OAuth prefix within it) still holding
 // eligible connections, or nil.
 func eligiblePool(conns []model.ProviderConnection, modelName string, excludeIDs map[string]bool, quotaFn QuotaChecker, now time.Time) []*model.ProviderConnection {
+	if len(conns) > 0 && IsProviderCircuitOpen(conns[0].Provider, now) {
+		return nil
+	}
 	eligible := make([]*model.ProviderConnection, 0, len(conns))
 	for i := range conns {
 		c := &conns[i]
@@ -504,6 +536,11 @@ func connEligible(c *model.ProviderConnection, modelName string, excludeIDs map[
 		return false
 	}
 
+	// Skip connections currently running a Half-Open post-cooldown recovery probe
+	if IsHalfOpenProbing(c, modelName, now) {
+		return false
+	}
+
 	// Skip over-quota connections
 	if c.Data.QuotaLimit > 0 && quotaFn != nil {
 		period := c.Data.QuotaPeriod
@@ -534,16 +571,21 @@ func SelectCredentialSticky(conns []model.ProviderConnection, modelName string, 
 		return nil
 	}
 
+	var preferred *model.ProviderConnection
 	key := pool[0].Provider + "|" + sessionKey
 	if id, ok := credentialAffinity.get(key, now); ok {
 		for _, c := range pool {
 			if c.ID == id {
-				return c
+				preferred = c
+				break
 			}
 		}
 	}
 
-	chosen := pickFromPool(pool)
+	chosen := acquireCandidate(pool, preferred, modelName, now)
+	if chosen == nil {
+		return nil
+	}
 	credentialAffinity.bind(key, chosen.ID, now)
 	return chosen
 }
@@ -584,6 +626,7 @@ func ApplyErrorState(conn *model.ProviderConnection, status int, errorText strin
 // returns the providerSpecificData patch to persist, leaving sibling models on the same
 // account unaffected.
 func ApplyErrorStateWithContext(conn *model.ProviderConnection, modelName string, status int, headers http.Header, errorText string) map[string]any {
+	now := time.Now()
 	result := CheckFallbackError(status, errorText, conn.Data.BackoffLevel)
 	cooldown := result.Cooldown
 	if result.ShouldFallback {
@@ -591,16 +634,23 @@ func ApplyErrorStateWithContext(conn *model.ProviderConnection, modelName string
 			cooldown = parsedWait
 		}
 	}
+	if status >= 500 {
+		RecordProviderOutageFailure(conn.Provider, conn.ID, status, now)
+	}
 
 	if modelName != "" && cooldown > 0 && IsModelScopedRateLimit(status, errorText) {
+		until := now.Add(cooldown).UTC()
 		SetModelLock(conn, modelName, cooldown)
+		RecordHalfOpenCooldown(conn.ID, modelName, until)
 		conn.Data.LastError = errorText
 		key := modelLockPrefix + modelName
 		return map[string]any{key: conn.Data.ProviderSpecificData[key]}
 	}
 
 	if cooldown > 0 {
-		conn.Data.RateLimitedUntil = time.Now().Add(cooldown).UTC().Format(time.RFC3339)
+		until := now.Add(cooldown).UTC()
+		conn.Data.RateLimitedUntil = until.Format(time.RFC3339)
+		RecordHalfOpenCooldown(conn.ID, "", until)
 	}
 	if result.NewBackoffLevel > 0 {
 		conn.Data.BackoffLevel = result.NewBackoffLevel
@@ -618,6 +668,8 @@ func ResetAccountState(conn *model.ProviderConnection) {
 	conn.Data.BackoffLevel = 0
 	conn.Data.LastError = ""
 	conn.Data.TestStatus = "active"
+	ClearHalfOpen(conn.ID)
+	RecordProviderSuccess(conn.Provider)
 }
 
 // SetModelLock sets a model-specific lock on a connection.
