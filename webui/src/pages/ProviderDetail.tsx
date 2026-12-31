@@ -151,6 +151,9 @@ const ProviderDetail: Component = () => {
     try {
       await apiPut(`/api/usage/connection/${acc.id}/campaigns/auto`, { enabled: next })
       await store.loadProvidersOnly()
+      if (acc.id === conn()?.id) {
+        await load()
+      }
       toast.success(next ? t('providerDetail.autoCheckinUpdatedOn') : t('providerDetail.autoCheckinUpdatedOff'))
     } catch (e: unknown) {
       toast.error(e instanceof Error ? e.message : t('providerDetail.campaignFailed'))
@@ -181,6 +184,9 @@ const ProviderDetail: Component = () => {
       toast.error(e instanceof Error ? e.message : t('providerDetail.campaignFailed'))
     } finally {
       void store.loadProvidersOnly()
+      if (acc.id === conn()?.id) {
+        void load()
+      }
       setClaimingId('')
     }
   }

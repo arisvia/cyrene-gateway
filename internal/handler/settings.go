@@ -106,6 +106,14 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	if settings.AccountRoutingStrategy == "" {
 		settings.AccountRoutingStrategy = provider.RoutingStrategyAffinity
 	}
+	if current != nil {
+		if _, ok := probe["autoCheckinJitterMinutes"]; !ok {
+			settings.AutoCheckinJitterMinutes = current.AutoCheckinJitterMinutes
+		}
+		if _, ok := probe["autoCheckinStaggerSeconds"]; !ok {
+			settings.AutoCheckinStaggerSeconds = current.AutoCheckinStaggerSeconds
+		}
+	}
 	normalizeAutoCheckinSettings(&settings)
 	if err := s.DB.SaveSettings(&settings); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to save settings"})

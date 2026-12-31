@@ -2,6 +2,18 @@
 
 所有显著变更记录于此。格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本遵循[语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.17.3] - 2026-12-31
+
+### Added
+- **账号级每日自动签到与防风控调度策略**：支持在 CodeBuddy / Qoder 渠道详情页按账号开启每日自动签到（`PUT /api/usage/connection/{id}/campaigns/auto`，默认关闭），并在网关设置新增「每日活动自动签到策略」配置（触发频率 24h / 12h / 6h、UTC+8 最早触发时间、窗口随机延迟抖动与多账号错峰间隔）；当日已领取自动幂等去重，报错按 2 小时退避，无资格账号自动降频至 7 天复查，领取成功后即时刷新额度并触发配额冷却恢复。
+- **连接级 Half-Open 单探针防惊群门控**：账号级或模型级冷却到期后仅放行 1 个恢复探针（最长持有 60s），并发请求自动切往同池健康账号，成功响应后恢复全并发；同时以持久化冷却字段为准，后台手动清冷却不会被残留内存状态误拦。
+- **Provider 级连续 5xx 快速熔断器**：同一提供商 30 秒内有 3 个及以上不同账号返回 5xx（不计 429/401/403）时自动开启 20 秒快速熔断，到期后通过 Half-Open 单探针试探恢复，避免上游整体故障引发大账号池级联超时。
+
+### Fixed
+- **Gemini 原生协议多账号缓存亲和**：`SessionKeyFromContentFallback` 补齐对 Gemini 原生 `systemInstruction` / `system_instruction` 与 `contents` 首条用户消息的前缀哈希提取，保证多轮会话同账号 KV 缓存命中与租户隔离。
+- **Antigravity 与 Qoder 上游错误状态闭环**：将两条独立转发链路的上游失败路径统一接入 `applyUpstreamErrorState`，使冷却、模型锁、Half-Open 门控与 Provider 5xx 熔断全链路一致生效。
+- **CodeBuddy 签到业务码识别**：补齐 `1001`（今日已签）、`1002`（无资格）与 `1003`（活动已结束）数值业务码解析，避免定时签到将无资格或活动结束误报为错误。
+
 ## [1.17.2] - 2026-12-31
 
 ### Added
