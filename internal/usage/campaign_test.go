@@ -251,3 +251,35 @@ func TestCodebuddyCheckinUnsupportedHost(t *testing.T) {
 		t.Fatalf("404 activity API = %+v, want error", res)
 	}
 }
+
+func TestCodebuddyCheckinBusinessCodes(t *testing.T) {
+	cases := []struct {
+		name    string
+		code    int
+		msg     string
+		wantOut string
+	}{
+		{name: "1001 already", code: 1001, msg: "already checked in", wantOut: ClaimOutcomeAlready},
+		{name: "1002 ineligible", code: 1002, msg: "account not eligible", wantOut: ClaimOutcomeNone},
+		{name: "1003 ended", code: 1003, msg: "activity ended", wantOut: ClaimOutcomeNone},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if r.URL.Path == "/v2/billing/meter/checkin-activity-status" {
+					fmt.Fprint(w, `{"code":0,"msg":"OK","data":{"active":true,"today_checked_in":false,"today_credit":100}}`)
+					return
+				}
+				fmt.Fprintf(w, `{"code":%d,"msg":%q}`, tc.code, tc.msg)
+			}))
+			defer ts.Close()
+			res := ClaimCampaigns(context.Background(), ts.Client(), QuotaCredentials{
+				Provider: "codebuddy-cn", AccessToken: "jwt-token", BaseURL: ts.URL,
+			})
+			if res.Outcome != tc.wantOut {
+				t.Fatalf("code %d outcome = %+v, want %q", tc.code, res, tc.wantOut)
+			}
+		})
+	}
+}

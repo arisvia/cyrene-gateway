@@ -382,12 +382,19 @@ func codebuddyCheckinState(ctx context.Context, client *http.Client, c QuotaCred
 	if status != http.StatusOK {
 		return Campaign{}, false, fmt.Sprintf("CodeBuddy check-in API returned HTTP %d", status)
 	}
-	if code := num(data["code"]); code != 0 {
-		msg := strAny(data["msg"])
-		if msg == "" {
-			msg = fmt.Sprintf("code %v", data["code"])
+	if code := int(num(data["code"])); code != 0 {
+		switch code {
+		case 1001:
+			return Campaign{ID: "daily-checkin", Status: CampaignStatusClaimed, Unit: "credits"}, true, ""
+		case 1002, 1003:
+			return Campaign{}, false, ""
+		default:
+			msg := strAny(data["msg"])
+			if msg == "" {
+				msg = fmt.Sprintf("code %v", data["code"])
+			}
+			return Campaign{}, false, msg
 		}
-		return Campaign{}, false, msg
 	}
 	inner, _ := orMap(data, "data")
 	if inner == nil {
@@ -445,7 +452,8 @@ func claimCodebuddyCheckin(ctx context.Context, client *http.Client, c QuotaCred
 	}
 	inner, _ := orMap(data, "data")
 	msg := strAny(data["msg"])
-	if status == http.StatusOK && num(data["code"]) == 0 {
+	bizCode := int(num(data["code"]))
+	if status == http.StatusOK && bizCode == 0 {
 		summary := ClaimSummary{Supported: true, Outcome: ClaimOutcomeClaimed, Count: 1, Amount: campaign.Amount}
 		if inner != nil {
 			if amt := num(orKey(inner, "credit", "credits", "today_credit")); amt > 0 {
@@ -453,6 +461,14 @@ func claimCodebuddyCheckin(ctx context.Context, client *http.Client, c QuotaCred
 			}
 		}
 		return summary
+	}
+	// Upstream numeric business codes: 1001 = already checked in today,
+	// 1002 = account not eligible, 1003 = activity ended.
+	if bizCode == 1001 {
+		return ClaimSummary{Supported: true, Outcome: ClaimOutcomeAlready}
+	}
+	if bizCode == 1002 || bizCode == 1003 {
+		return ClaimSummary{Supported: true, Outcome: ClaimOutcomeNone, Message: msg}
 	}
 	// Upstream has no "already" status code: a repeated claim returns a business
 	// error saying today is already checked in; fold it into the already outcome.

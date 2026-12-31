@@ -1,7 +1,7 @@
 import { type Component, For, Show, Switch, Match, createSignal, createResource, createEffect, onMount, onCleanup } from 'solid-js'
 import { A, useParams, useNavigate } from '@solidjs/router'
 import { useGatewayStore } from '@/stores/gateway'
-import { api, apiPost } from '@/lib/api'
+import { api, apiPost, apiPut } from '@/lib/api'
 import { keyPlaceholder } from '@/lib/credentialHint'
 import { useOAuthFlow } from '@/lib/oauthFlow'
 import { useProviderModels } from '@/lib/providerModels'
@@ -130,6 +130,34 @@ const ProviderDetail: Component = () => {
 
   // ── 每日签到 / 活动 Credits 一键领取 ──
   const [claimingId, setClaimingId] = createSignal('')
+  const [togglingAutoId, setTogglingAutoId] = createSignal('')
+  function isAccountAutoCheckin(acc: Provider): boolean {
+    const psd = acc.data?.providerSpecificData as Record<string, unknown> | undefined
+    return psd?.autoCheckin === true
+  }
+  function accountAutoCheckinHint(acc: Provider): string {
+    const psd = acc.data?.providerSpecificData as Record<string, unknown> | undefined
+    const base = isAccountAutoCheckin(acc)
+      ? t('providerDetail.autoCheckinOn')
+      : t('providerDetail.autoCheckinOff')
+    const date = typeof psd?.lastCampaignCheckinDate === 'string' ? psd.lastCampaignCheckinDate : ''
+    const outcome = typeof psd?.lastCampaignCheckinOutcome === 'string' ? psd.lastCampaignCheckinOutcome : ''
+    const suffix = date && outcome ? ` · ${t('providerDetail.autoCheckinLast', { date, outcome })}` : ''
+    return `${base}${suffix} — ${t('providerDetail.autoCheckinTitle')}`
+  }
+  async function toggleAccountAutoCheckin(acc: Provider) {
+    const next = !isAccountAutoCheckin(acc)
+    setTogglingAutoId(acc.id)
+    try {
+      await apiPut(`/api/usage/connection/${acc.id}/campaigns/auto`, { enabled: next })
+      await store.loadProvidersOnly()
+      toast.success(next ? t('providerDetail.autoCheckinUpdatedOn') : t('providerDetail.autoCheckinUpdatedOff'))
+    } catch (e: unknown) {
+      toast.error(e instanceof Error ? e.message : t('providerDetail.campaignFailed'))
+    } finally {
+      setTogglingAutoId('')
+    }
+  }
   async function claimAccountCampaigns(acc: Provider) {
     setClaimingId(acc.id)
     try {
@@ -152,6 +180,7 @@ const ProviderDetail: Component = () => {
     } catch (e: unknown) {
       toast.error(e instanceof Error ? e.message : t('providerDetail.campaignFailed'))
     } finally {
+      void store.loadProvidersOnly()
       setClaimingId('')
     }
   }
@@ -609,6 +638,22 @@ const ProviderDetail: Component = () => {
 
                                 <div class="flex items-center gap-1.5 shrink-0">
                                   <Show when={regInfo()?.campaignKind}>
+                                    <button
+                                      type="button"
+                                      disabled={togglingAutoId() === acc.id}
+                                      class={`text-[10px] px-1.5 py-0.5 rounded border font-medium transition-colors cursor-pointer ${
+                                        isAccountAutoCheckin(acc)
+                                          ? 'bg-accent/15 text-accent border-accent/40 hover:bg-accent/25'
+                                          : 'bg-bg text-faint border-subtle hover:text-foreground hover:border-subtle/80'
+                                      } ${togglingAutoId() === acc.id ? 'opacity-50' : ''}`}
+                                      title={accountAutoCheckinHint(acc)}
+                                      onClick={(e) => {
+                                        e.stopPropagation()
+                                        void toggleAccountAutoCheckin(acc)
+                                      }}
+                                    >
+                                      {t('providerDetail.autoCheckinShort')}
+                                    </button>
                                     <IconButton size="sm" variant="ghost"
                                       type="button"
                                       class={`text-muted hover:text-accent ${claimingId() === acc.id ? 'animate-pulse' : ''}`}

@@ -23,18 +23,23 @@ type Settings struct {
 	TokenSaverExclude []string `json:"tokenSaverExclude,omitempty"`
 	// APIKeyRPM caps requests per API key per minute for /v1/* calls.
 	// 0 disables inbound rate limiting (default, backwards compatible).
-	APIKeyRPM            int  `json:"apiKeyRpm,omitempty"`
-	ResponseCacheTTL     int  `json:"responseCacheTTL,omitempty"`
-	HasPassword          bool `json:"hasPassword"`
-	RequireLogin         bool `json:"requireLogin"`
-	RequireAPIKey        bool `json:"requireApiKey"`
-	RTKEnabled           bool `json:"rtkEnabled"`
-	CavemanEnabled       bool `json:"cavemanEnabled"`
-	PonytailEnabled      bool `json:"ponytailEnabled"`
-	LoopGuardEnabled     bool `json:"loopGuardEnabled"`
-	ResponseCacheEnabled bool `json:"responseCacheEnabled"`
-	ResponseCacheAll     bool `json:"responseCacheAll,omitempty"`
-	AutoPromptCache      bool `json:"autoPromptCache"`
+	APIKeyRPM        int  `json:"apiKeyRpm,omitempty"`
+	ResponseCacheTTL int  `json:"responseCacheTTL,omitempty"`
+	HasPassword      bool `json:"hasPassword"`
+	// Auto check-in scheduling policy (per-account opt-in via ProviderSpecificData["autoCheckin"]).
+	AutoCheckinStartTime      string `json:"autoCheckinStartTime,omitempty"`
+	AutoCheckinIntervalHours  int    `json:"autoCheckinIntervalHours,omitempty"`
+	AutoCheckinJitterMinutes  int    `json:"autoCheckinJitterMinutes"`
+	AutoCheckinStaggerSeconds int    `json:"autoCheckinStaggerSeconds"`
+	RequireLogin              bool   `json:"requireLogin"`
+	RequireAPIKey             bool   `json:"requireApiKey"`
+	RTKEnabled                bool   `json:"rtkEnabled"`
+	CavemanEnabled            bool   `json:"cavemanEnabled"`
+	PonytailEnabled           bool   `json:"ponytailEnabled"`
+	LoopGuardEnabled          bool   `json:"loopGuardEnabled"`
+	ResponseCacheEnabled      bool   `json:"responseCacheEnabled"`
+	ResponseCacheAll          bool   `json:"responseCacheAll,omitempty"`
+	AutoPromptCache           bool   `json:"autoPromptCache"`
 }
 
 func cloneSettings(s *Settings) *Settings {
@@ -50,16 +55,20 @@ func cloneSettings(s *Settings) *Settings {
 
 func DefaultSettings() *Settings {
 	return &Settings{
-		RequireLogin:           false,
-		RequireAPIKey:          false,
-		ComboStrategy:          "fallback",
-		AccountRoutingStrategy: "affinity",
-		RTKLevel:               "aggressive",
-		CavemanLevel:           "lite",
-		PonytailLevel:          "lite",
-		LoopGuardEnabled:       true,
-		ResponseCacheTTL:       3600,
-		AutoPromptCache:        false,
+		RequireLogin:              false,
+		RequireAPIKey:             false,
+		ComboStrategy:             "fallback",
+		AccountRoutingStrategy:    "affinity",
+		RTKLevel:                  "aggressive",
+		CavemanLevel:              "lite",
+		PonytailLevel:             "lite",
+		LoopGuardEnabled:          true,
+		ResponseCacheTTL:          3600,
+		AutoPromptCache:           false,
+		AutoCheckinStartTime:      "10:10",
+		AutoCheckinIntervalHours:  24,
+		AutoCheckinJitterMinutes:  60,
+		AutoCheckinStaggerSeconds: 30,
 	}
 }
 

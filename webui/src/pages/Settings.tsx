@@ -6,7 +6,7 @@ import { useSystemOps } from '@/stores/systemOps'
 import SystemOpsPanel from '@/components/settings/SystemOps'
 import {
   Card, Badge, Button, Input, Select, Switch as UISwitch, TagInput, FormField, PageHeader, Segmented, StatusDot, TabTransition, Skeleton, AsyncState, modal,
-  IconLock, IconKey, IconLayers, IconZap, IconSparkles, IconInfo,
+  IconLock, IconKey, IconLayers, IconZap, IconSparkles, IconInfo, IconGift,
   IconRotateCcw,
   useToast,
 } from 'cyrene-ui'
@@ -86,6 +86,27 @@ const Settings: Component = () => {
   }
 
   const routingStrategy = () => store.settings().accountRoutingStrategy === 'balanced' ? 'balanced' : 'affinity'
+  const autoCheckinInterval = () => {
+    const raw = Number(store.settings().autoCheckinIntervalHours)
+    return raw === 6 || raw === 12 || raw === 24 ? String(raw) : '24'
+  }
+  const autoCheckinStartTime = () => {
+    const raw = store.settings().autoCheckinStartTime
+    return typeof raw === 'string' && /^\d{2}:\d{2}$/.test(raw) ? raw : '10:10'
+  }
+  const autoCheckinJitter = () => {
+    const raw = store.settings().autoCheckinJitterMinutes
+    return typeof raw === 'number' && Number.isFinite(raw) ? raw : 60
+  }
+  const autoCheckinStagger = () => {
+    const raw = store.settings().autoCheckinStaggerSeconds
+    return typeof raw === 'number' && Number.isFinite(raw) ? raw : 30
+  }
+  const autoCheckinIntervalOptions = () => [
+    { value: '24', label: t('settings.autoCheckin.intervalDaily') },
+    { value: '12', label: t('settings.autoCheckin.interval12h') },
+    { value: '6', label: t('settings.autoCheckin.interval6h') },
+  ]
 
   // Auto-save setting change directly via PATCH /api/settings
   const debounceTimers: Record<string, ReturnType<typeof setTimeout>> = {}
@@ -371,6 +392,68 @@ const Settings: Component = () => {
               {routingStrategy() === 'balanced' ? t('settings.routing.balancedDesc') : t('settings.routing.affinityDesc')}
             </p>
           </div>
+        </Card>
+
+        {/* 每日活动自动签到策略卡片 */}
+        <Card class="p-5 space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-3 border-b border-subtle/50 pb-3">
+            <div class="flex flex-wrap items-center gap-2 min-w-0">
+              <IconGift size={16} class="text-accent shrink-0" />
+              <h3 class="text-sm font-semibold">{t('settings.autoCheckin.title')}</h3>
+            </div>
+            <Badge tone="blue">{t('settings.autoCheckin.badge')}</Badge>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 bg-surface-inset p-4 rounded-xl">
+            <FormField label={t('settings.autoCheckin.intervalLabel')} hint={t('settings.autoCheckin.intervalHint')}>
+              <Select
+                value={autoCheckinInterval()}
+                options={autoCheckinIntervalOptions()}
+                onChange={v => void updateSetting({ autoCheckinIntervalHours: Number(v) || 24 })}
+              />
+            </FormField>
+            <FormField label={t('settings.autoCheckin.startTimeLabel')} hint={t('settings.autoCheckin.startTimeHint')}>
+              <Input
+                type="time"
+                value={autoCheckinStartTime()}
+                onInput={v => {
+                  if (/^\d{2}:\d{2}$/.test(v)) {
+                    updateSettingDebounced('autoCheckinStartTime', v)
+                  }
+                }}
+              />
+            </FormField>
+            <FormField label={t('settings.autoCheckin.jitterLabel')} hint={t('settings.autoCheckin.jitterHint')}>
+              <Input
+                type="number"
+                min={0}
+                max={360}
+                value={String(autoCheckinJitter())}
+                onInput={v => {
+                  const n = Number(v)
+                  if (Number.isFinite(n)) {
+                    updateSettingDebounced('autoCheckinJitterMinutes', Math.min(360, Math.max(0, Math.trunc(n))))
+                  }
+                }}
+              />
+            </FormField>
+            <FormField label={t('settings.autoCheckin.staggerLabel')} hint={t('settings.autoCheckin.staggerHint')}>
+              <Input
+                type="number"
+                min={0}
+                max={600}
+                value={String(autoCheckinStagger())}
+                onInput={v => {
+                  const n = Number(v)
+                  if (Number.isFinite(n)) {
+                    updateSettingDebounced('autoCheckinStaggerSeconds', Math.min(600, Math.max(0, Math.trunc(n))))
+                  }
+                }}
+              />
+            </FormField>
+          </div>
+          <p class="text-xs leading-relaxed text-muted">
+            {t('settings.autoCheckin.accountOptInNote')}
+          </p>
         </Card>
 
         {/* 响应精确缓存卡片 */}

@@ -78,6 +78,7 @@ func main() {
 	// selection layer drains soonest-expiring accounts first, and a stale
 	// deadline silently disables that.
 	srv.StartBackgroundQuotaDeadlineSync(bgCtx, handler.QuotaDeadlineRefreshInterval)
+	srv.StartBackgroundCampaignCheckin(bgCtx)
 	srv.StartBackgroundLogPrune(bgCtx, handler.LogPruneInterval, handler.DefaultLogRetentionDays)
 
 	addr := net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port))

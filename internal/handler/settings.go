@@ -27,7 +27,32 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 	if sanitized.AccountRoutingStrategy == "" {
 		sanitized.AccountRoutingStrategy = provider.RoutingStrategyAffinity
 	}
+	normalizeAutoCheckinSettings(&sanitized)
 	writeJSON(w, http.StatusOK, sanitized)
+}
+
+func normalizeAutoCheckinSettings(s *db.Settings) {
+	if s == nil {
+		return
+	}
+	if !isValidHHMM(s.AutoCheckinStartTime) {
+		s.AutoCheckinStartTime = "10:10"
+	}
+	if s.AutoCheckinIntervalHours <= 0 {
+		s.AutoCheckinIntervalHours = 24
+	} else if s.AutoCheckinIntervalHours > 168 {
+		s.AutoCheckinIntervalHours = 168
+	}
+	if s.AutoCheckinJitterMinutes < 0 {
+		s.AutoCheckinJitterMinutes = 0
+	} else if s.AutoCheckinJitterMinutes > 360 {
+		s.AutoCheckinJitterMinutes = 360
+	}
+	if s.AutoCheckinStaggerSeconds < 0 {
+		s.AutoCheckinStaggerSeconds = 0
+	} else if s.AutoCheckinStaggerSeconds > 600 {
+		s.AutoCheckinStaggerSeconds = 600
+	}
 }
 
 func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
@@ -81,6 +106,7 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	if settings.AccountRoutingStrategy == "" {
 		settings.AccountRoutingStrategy = provider.RoutingStrategyAffinity
 	}
+	normalizeAutoCheckinSettings(&settings)
 	if err := s.DB.SaveSettings(&settings); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to save settings"})
 		return
@@ -152,6 +178,7 @@ func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 	if updated.AccountRoutingStrategy == "" {
 		updated.AccountRoutingStrategy = provider.RoutingStrategyAffinity
 	}
+	normalizeAutoCheckinSettings(&updated)
 	if err := s.DB.SaveSettings(&updated); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to save settings"})
 		return
