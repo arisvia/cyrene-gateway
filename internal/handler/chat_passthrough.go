@@ -329,7 +329,17 @@ func (s *Server) tryNativeResponsesPassthrough(
 
 	workBody := cloneJSONMap(reqBody)
 	workBody["model"] = modelInfo.Model
-	if modelEffort != "" {
+	isPersistentReasoning := false
+	if rm, ok := workBody["reasoning"].(map[string]any); ok {
+		if exp, ok := rm["experimental"].(map[string]any); ok {
+			if _, ok := exp["persistent"]; ok {
+				isPersistentReasoning = true
+				// OpenAI Responses persistent reasoning rejects reasoning.effort with 400.
+				delete(rm, "effort")
+			}
+		}
+	}
+	if modelEffort != "" && !isPersistentReasoning {
 		if _, hasReasoning := workBody["reasoning"]; !hasReasoning && modelEffort != "none" && modelEffort != "off" {
 			workBody["reasoning"] = map[string]any{"effort": modelEffort}
 		}
@@ -376,7 +386,17 @@ func (s *Server) tryNativeResponsesPassthrough(
 		w = rec
 	}
 
+	hasBgCompletionWindow := false
+	if bgOpts, ok := workBody["background_options"].(map[string]any); ok {
+		if cw, _ := bgOpts["completion_window"].(string); strings.TrimSpace(cw) != "" {
+			hasBgCompletionWindow = true
+		}
+	}
 	upstreamStream := clientStream || providerInfo.ForceStream
+	if hasBgCompletionWindow {
+		// Discounted background completion windows require non-streaming.
+		upstreamStream = false
+	}
 	workBody["stream"] = upstreamStream
 	s.applyTokenSaver(workBody, "responses", modelInfo.Provider, modelStr, modelInfo.Model, r)
 	s.applyLoopGuard(workBody, rawBody, "responses", modelInfo.Provider, modelStr, modelInfo.Model, workBody["tools"] != nil)
@@ -1168,6 +1188,9 @@ func (s *Server) attemptGeminiPassthrough(
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		if reqID := resp.Header.Get("X-Goog-Request-Id"); reqID != "" {
+			w.Header().Set("X-Goog-Request-Id", reqID)
+		}
 		s.applyUpstreamErrorState(conn, modelInfo.Model, resp.StatusCode, resp.Header, string(body))
 		s.recordPassthroughError(r, modelInfo, conn.ID, endpoint, start, resp.StatusCode, body, turns, prompt)
 		if provider.CheckFallbackError(resp.StatusCode, string(body), conn.Data.BackoffLevel).ShouldFallback {
@@ -1228,6 +1251,9 @@ func (s *Server) proxyNativeGeminiSSE(w http.ResponseWriter, r *http.Request, re
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.Header().Set("X-Cyrene-Served-Model", model)
+	if reqID := resp.Header.Get("X-Goog-Request-Id"); reqID != "" {
+		w.Header().Set("X-Goog-Request-Id", reqID)
+	}
 	w.WriteHeader(http.StatusOK)
 
 	flusher, ok := w.(http.Flusher)
@@ -1411,6 +1437,9 @@ func (s *Server) aggregateNativeGeminiSSE(w http.ResponseWriter, r *http.Request
 	s.recordUsage(uc, lastUsage)
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("X-Cyrene-Served-Model", model)
+	if reqID := resp.Header.Get("X-Goog-Request-Id"); reqID != "" {
+		w.Header().Set("X-Goog-Request-Id", reqID)
+	}
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(encoded)
 }

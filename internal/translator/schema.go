@@ -426,20 +426,62 @@ func selectBestSchema(items []map[string]any) int {
 // which the Anthropic Messages API requires; top-level oneOf/anyOf/allOf unions
 // are rejected with "input_schema.type: Field required". Only the root is
 // normalized — Anthropic accepts nested unions, unlike Gemini.
+// Also converts nonstandard OpenAPI "nullable: true" into JSON Schema type unions
+// (e.g. ["string", "null"]) because Claude 5.6 rejects "nullable" with HTTP 400.
 func NormalizeClaudeToolSchema(schema map[string]any) map[string]any {
 	if schema == nil {
 		return nil
 	}
-	if t, _ := schema["type"].(string); t == "object" {
-		return schema
-	}
-	mergeAllOfNode(schema)
-	flattenAnyOfOneOfNode(schema)
 	if t, _ := schema["type"].(string); t != "object" {
-		schema["type"] = "object"
+		mergeAllOfNode(schema)
+		flattenAnyOfOneOfNode(schema)
+		if t, _ := schema["type"].(string); t != "object" {
+			schema["type"] = "object"
+		}
+		if _, ok := schema["properties"].(map[string]any); !ok {
+			schema["properties"] = map[string]any{}
+		}
 	}
-	if _, ok := schema["properties"].(map[string]any); !ok {
-		schema["properties"] = map[string]any{}
-	}
+	sanitizeClaudeSchemaNullable(schema, 0)
 	return schema
+}
+
+// sanitizeClaudeSchemaNullable recursively converts nonstandard "nullable": true into
+// standard JSON Schema type arrays (["<type>", "null"]) and strips "nullable".
+func sanitizeClaudeSchemaNullable(node any, depth int) {
+	if depth > 16 || node == nil {
+		return
+	}
+	switch v := node.(type) {
+	case map[string]any:
+		if nullable, ok := v["nullable"].(bool); ok {
+			delete(v, "nullable")
+			if nullable {
+				switch t := v["type"].(type) {
+				case string:
+					if t != "" && t != "null" {
+						v["type"] = []any{t, "null"}
+					}
+				case []any:
+					hasNull := false
+					for _, item := range t {
+						if s, ok := item.(string); ok && s == "null" {
+							hasNull = true
+							break
+						}
+					}
+					if !hasNull {
+						v["type"] = append(t, "null")
+					}
+				}
+			}
+		}
+		for _, child := range v {
+			sanitizeClaudeSchemaNullable(child, depth+1)
+		}
+	case []any:
+		for _, item := range v {
+			sanitizeClaudeSchemaNullable(item, depth+1)
+		}
+	}
 }

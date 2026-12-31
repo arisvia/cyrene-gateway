@@ -208,6 +208,7 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 			translator.ApplyClaudeThinkingEffort(reqBody, modelInfo.Model, effortOverride)
 		}
 	}
+	translator.SanitizeClaude56Request(reqBody, modelInfo.Model)
 
 	// Strip output_config.format on third-party endpoints: Claude Code's json_schema
 	// session-title requests are rejected with 400 there.
@@ -225,7 +226,7 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 	if s.autoPromptCacheEnabled() {
 		translator.AutoInjectClaudeCacheControl(reqBody, true)
 	}
-	translatedBody, _ := json.Marshal(reqBody)
+	translatedBody, _ := translator.MarshalJSONNoEscape(reqBody)
 
 	// Pool walk: account-scoped failures (429/quota/5xx/transport) retry on the next
 	// account.

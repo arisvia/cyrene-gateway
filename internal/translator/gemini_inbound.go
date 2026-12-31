@@ -11,6 +11,16 @@ import (
 
 // GeminiToOpenAIRequest converts a Google Gemini generateContent JSON payload
 // into an OpenAI /v1/chat/completions JSON payload.
+// Accepts both camelCase REST fields and snake_case google-genai Python SDK / ADK fields.
+func getMapKeyAny(m map[string]any, keys ...string) (any, bool) {
+	for _, k := range keys {
+		if v, ok := m[k]; ok {
+			return v, true
+		}
+	}
+	return nil, false
+}
+
 func GeminiToOpenAIRequest(geminiBody map[string]any, model string) (map[string]any, error) {
 	result := make(map[string]any)
 	result["model"] = model
@@ -18,7 +28,8 @@ func GeminiToOpenAIRequest(geminiBody map[string]any, model string) (map[string]
 	var messages []any
 
 	// 1. System instruction
-	if sys, ok := geminiBody["systemInstruction"].(map[string]any); ok {
+	sysRaw, _ := getMapKeyAny(geminiBody, "systemInstruction", "system_instruction")
+	if sys, ok := sysRaw.(map[string]any); ok {
 		var sysText strings.Builder
 		if parts, ok := sys["parts"].([]any); ok {
 			for _, p := range parts {
@@ -35,7 +46,7 @@ func GeminiToOpenAIRequest(geminiBody map[string]any, model string) (map[string]
 				"content": sysText.String(),
 			})
 		}
-	} else if sysStr, ok := geminiBody["systemInstruction"].(string); ok && sysStr != "" {
+	} else if sysStr, ok := sysRaw.(string); ok && sysStr != "" {
 		messages = append(messages, map[string]any{
 			"role":    "system",
 			"content": sysStr,
@@ -61,7 +72,8 @@ func GeminiToOpenAIRequest(geminiBody map[string]any, model string) (map[string]
 			explicitResponseIDs := make(map[string]bool)
 			for _, p := range parts {
 				if part, ok := p.(map[string]any); ok {
-					if response, ok := part["functionResponse"].(map[string]any); ok {
+					frRaw, _ := getMapKeyAny(part, "functionResponse", "function_response")
+					if response, ok := frRaw.(map[string]any); ok {
 						if id, _ := response["id"].(string); id != "" {
 							explicitResponseIDs[id] = true
 						}
@@ -89,10 +101,14 @@ func GeminiToOpenAIRequest(geminiBody map[string]any, model string) (map[string]
 							"text": t,
 						})
 					}
-				} else if fc, ok := pm["functionCall"].(map[string]any); ok {
+				} else if fcRaw, ok := getMapKeyAny(pm, "functionCall", "function_call"); ok {
+					fc, ok := fcRaw.(map[string]any)
+					if !ok {
+						continue
+					}
 					name, _ := fc["name"].(string)
 					argsMap, _ := fc["args"].(map[string]any)
-					argsBytes, _ := json.Marshal(argsMap)
+					argsBytes, _ := MarshalJSONNoEscape(argsMap)
 					callID, _ := fc["id"].(string)
 					if callID == "" {
 						callID = "call_" + uuid.New().String()
@@ -108,7 +124,11 @@ func GeminiToOpenAIRequest(geminiBody map[string]any, model string) (map[string]
 							"arguments": string(argsBytes),
 						},
 					})
-				} else if fr, ok := pm["functionResponse"].(map[string]any); ok {
+				} else if frRaw, ok := getMapKeyAny(pm, "functionResponse", "function_response"); ok {
+					fr, ok := frRaw.(map[string]any)
+					if !ok {
+						continue
+					}
 					// Tool response turn (OpenAI requires tool_call_id on every role:tool message)
 					name, _ := fr["name"].(string)
 					callID, _ := fr["id"].(string)
@@ -137,7 +157,7 @@ func GeminiToOpenAIRequest(geminiBody map[string]any, model string) (map[string]
 					if s, ok := respData.(string); ok {
 						respStr = s
 					} else {
-						b, _ := json.Marshal(respData)
+						b, _ := MarshalJSONNoEscape(respData)
 						respStr = string(b)
 					}
 					messages = append(messages, map[string]any{
@@ -146,9 +166,14 @@ func GeminiToOpenAIRequest(geminiBody map[string]any, model string) (map[string]
 						"name":         name,
 						"content":      respStr,
 					})
-				} else if inline, ok := pm["inlineData"].(map[string]any); ok {
+				} else if inlineRaw, ok := getMapKeyAny(pm, "inlineData", "inline_data"); ok {
+					inline, ok := inlineRaw.(map[string]any)
+					if !ok {
+						continue
+					}
 					hasComplexParts = true
-					mimeType, _ := inline["mimeType"].(string)
+					mimeRaw, _ := getMapKeyAny(inline, "mimeType", "mime_type")
+					mimeType, _ := mimeRaw.(string)
 					dataStr, _ := inline["data"].(string)
 					contentBlocks = append(contentBlocks, map[string]any{
 						"type": "image_url",
@@ -195,23 +220,26 @@ func GeminiToOpenAIRequest(geminiBody map[string]any, model string) (map[string]
 	result["messages"] = messages
 
 	// 3. Generation config
-	if gc, ok := geminiBody["generationConfig"].(map[string]any); ok {
+	gcRaw, _ := getMapKeyAny(geminiBody, "generationConfig", "generation_config")
+	if gc, ok := gcRaw.(map[string]any); ok {
 		if temp, ok := gc["temperature"]; ok {
 			result["temperature"] = temp
 		}
-		if topP, ok := gc["topP"]; ok {
+		if topP, ok := getMapKeyAny(gc, "topP", "top_p"); ok {
 			result["top_p"] = topP
 		}
-		if maxTok, ok := gc["maxOutputTokens"]; ok {
+		if maxTok, ok := getMapKeyAny(gc, "maxOutputTokens", "max_output_tokens"); ok {
 			result["max_tokens"] = maxTok
 		}
-		if stop, ok := gc["stopSequences"]; ok {
+		if stop, ok := getMapKeyAny(gc, "stopSequences", "stop_sequences"); ok {
 			result["stop"] = stop
 		}
-		if tc, ok := gc["thinkingConfig"].(map[string]any); ok {
+		tcRaw, _ := getMapKeyAny(gc, "thinkingConfig", "thinking_config")
+		if tc, ok := tcRaw.(map[string]any); ok {
 			var budget float64
 			var hasBudget bool
-			switch b := tc["thinkingBudget"].(type) {
+			budgetRaw, _ := getMapKeyAny(tc, "thinkingBudget", "thinking_budget")
+			switch b := budgetRaw.(type) {
 			case float64:
 				budget = b
 				hasBudget = true
@@ -221,6 +249,11 @@ func GeminiToOpenAIRequest(geminiBody map[string]any, model string) (map[string]
 			case int64:
 				budget = float64(b)
 				hasBudget = true
+			case json.Number:
+				if f, err := b.Float64(); err == nil {
+					budget = f
+					hasBudget = true
+				}
 			}
 			if hasBudget {
 				switch {
@@ -238,7 +271,7 @@ func GeminiToOpenAIRequest(geminiBody map[string]any, model string) (map[string]
 				default:
 					result["reasoning_effort"] = "max"
 				}
-			} else if rawLevel, exists := tc["thinkingLevel"]; exists {
+			} else if rawLevel, exists := getMapKeyAny(tc, "thinkingLevel", "thinking_level"); exists {
 				switch lv := rawLevel.(type) {
 				case string:
 					switch strings.ToLower(strings.TrimSpace(lv)) {
@@ -262,12 +295,13 @@ func GeminiToOpenAIRequest(geminiBody map[string]any, model string) (map[string]
 		}
 	}
 
-	// 4. Tools (functionDeclarations)
+	// 4. Tools (functionDeclarations / function_declarations)
 	if toolsRaw, ok := geminiBody["tools"].([]any); ok {
 		var openAITools []any
 		for _, tItem := range toolsRaw {
 			if tm, ok := tItem.(map[string]any); ok {
-				if decls, ok := tm["functionDeclarations"].([]any); ok {
+				declsRaw, _ := getMapKeyAny(tm, "functionDeclarations", "function_declarations")
+				if decls, ok := declsRaw.([]any); ok {
 					for _, d := range decls {
 						if dm, ok := d.(map[string]any); ok {
 							fnObj := map[string]any{
@@ -293,15 +327,18 @@ func GeminiToOpenAIRequest(geminiBody map[string]any, model string) (map[string]
 		}
 	}
 
-	// 5. Tool config
-	if tc, ok := geminiBody["toolConfig"].(map[string]any); ok {
-		if fcc, ok := tc["functionCallingConfig"].(map[string]any); ok {
+	// 5. Tool config (toolConfig / tool_config)
+	tcCfgRaw, _ := getMapKeyAny(geminiBody, "toolConfig", "tool_config")
+	if tc, ok := tcCfgRaw.(map[string]any); ok {
+		fccRaw, _ := getMapKeyAny(tc, "functionCallingConfig", "function_calling_config")
+		if fcc, ok := fccRaw.(map[string]any); ok {
 			if mode, ok := fcc["mode"].(string); ok {
 				switch strings.ToUpper(mode) {
 				case "AUTO":
 					result["tool_choice"] = "auto"
 				case "ANY":
-					if allowed, ok := fcc["allowedFunctionNames"].([]any); ok && len(allowed) == 1 {
+					allowedRaw, _ := getMapKeyAny(fcc, "allowedFunctionNames", "allowed_function_names")
+					if allowed, ok := allowedRaw.([]any); ok && len(allowed) == 1 {
 						if name, ok := allowed[0].(string); ok && name != "" {
 							result["tool_choice"] = map[string]any{
 								"type":     "function",

@@ -2,6 +2,22 @@
 
 所有显著变更记录于此。格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本遵循[语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.17.2] - 2026-12-31
+
+### Added
+- **Gemini SDK `snake_case` 与 `X-Goog-Request-Id` 支持**：`GeminiToOpenAIRequest` 兼容 `google-genai` Python SDK / Google ADK 的 `snake_case` 字段（`system_instruction`、`generation_config`、`function_declarations`、`tool_config`、`function_call`、`function_response`、`inline_data`）；Gemini 原生透传链路统一转发 `X-Goog-Request-Id` 响应头。
+- **Claude 5.6 协议兼容层**：新增 `SanitizeClaude56Request` 自动将 `thinking.type: "between_tools"` 转为 `"adaptive"` 并剥离不兼容的 `budget_tokens`，递归清洗工具与 `output_config.format.schema` 中的非标准 `nullable: true` 为 JSON Schema `type: [T, "null"]`，并支持新停止原因 `schema_enforcement_failed`。
+- **Gemini 4 缓存写入 1.25× 计费预备**：`EstimateCost` 在 `CacheWrite` 未配置时，对 Gemini 4 / Helium 模型按基础输入价 `1.25×` 兜底估算缓存写入成本（对齐 2027-01-12 计费规则）。
+
+### Fixed
+- **Gemini 4 `MINIMAL` 降级保护**：`BuildGeminiThinkingConfig` 仅对 `gemini-helium` 输出 `thinkingLevel: "MINIMAL"`，`gemini-4-neon` / `gemini-4-hydrogen` 等其余 Gemini 4 模型自动降级为 `"LOW"`，避免上游 HTTP 400。
+- **OpenAI Responses 持久化推理与后台折扣窗口**：存在 `reasoning.experimental.persistent` 时跳过默认 `reasoning.effort` 注入并清理冲突字段；存在 `background_options.completion_window` 时禁止强制转流式。
+- **JSON 序列化防 HTML 转义与 64 位整数精度保护**：新增 `MarshalJSONNoEscape`（`SetEscapeHTML(false)`）避免 `<system>`/`&` 等标签被转义影响 Prompt Cache 命中；新增 `UnmarshalJSONPreserveNumbers`（`UseNumber()`）防止工具参数中的 64 位整数 ID 精度丢失。
+- **OAuth 主动刷新比例退避与持久化**：当上游返回的有效期短于提前刷新窗口时，按剩余寿命比例设置并持久化 `nextRefreshAfter`，避免短尾会话触发每次请求的刷新风暴。
+
+### Changed
+- **更新上游 CLI 指纹基线**：同步更新 `GrokCLIVersionFloor`（`1.0.122`）、`KimiCLIVersionFloor`（`2.12.0`）与 `QoderCLIVersionFloor`（`1.2.8`）。
+
 ## [1.17.1] - 2026-12-26
 
 ### Added

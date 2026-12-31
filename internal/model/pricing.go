@@ -537,6 +537,13 @@ func EstimateCost(p ModelPrice, in CostInput) CostResult {
 	outputRate := rate(p.Output, tierOutput(tier))
 	readRate := rate(p.CacheRead, tierCacheRead(tier))
 	writeRate := rate(p.CacheWrite, tierCacheWrite(tier))
+	if writeRate == 0 && inputRate > 0 {
+		ml := strings.ToLower(strings.TrimSpace(p.Model))
+		if strings.Contains(ml, "gemini-4") || strings.Contains(ml, "gemini-helium") {
+			// Gemini 4 cache-write billing (1.25x base input rate, effective Jan 12, 2027).
+			writeRate = inputRate * 1.25
+		}
+	}
 
 	cached := clampNonNegative(in.CachedTokens)
 	written := clampNonNegative(in.CacheWriteTokens)

@@ -2,6 +2,7 @@ package handler
 
 import (
 	"log/slog"
+	"maps"
 	"time"
 
 	"github.com/arisvia/cyrene-gateway/internal/model"
@@ -63,7 +64,19 @@ func (s *Server) persistRefreshedCredentials(conn *model.ProviderConnection, res
 	if s.DB == nil {
 		return nil
 	}
-	return s.DB.UpdateConnectionTokens(conn.ID, oldAccess, oldRefresh, conn.Data, result.Extra)
+	var extraPatch map[string]any
+	if len(result.Extra) > 0 {
+		extraPatch = maps.Clone(result.Extra)
+	}
+	nextAfter, _ := conn.Data.ProviderSpecificData["nextRefreshAfter"].(string)
+	if nextAfter != "" || extraPatch != nil {
+		if extraPatch == nil {
+			extraPatch = make(map[string]any, 1)
+		}
+		// Persist (or clear via "") proportional refresh backoff across DB reloads.
+		extraPatch["nextRefreshAfter"] = nextAfter
+	}
+	return s.DB.UpdateConnectionTokens(conn.ID, oldAccess, oldRefresh, conn.Data, extraPatch)
 }
 
 // tryRefreshCopilotToken exchanges the stored GitHub OAuth token for a fresh

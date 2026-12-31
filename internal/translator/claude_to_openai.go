@@ -399,7 +399,7 @@ func OpenAIToClaudeResponse(data []byte, model string) ([]byte, error) {
 								fnName, _ := fn["name"].(string)
 								argsStr, _ := fn["arguments"].(string)
 								var parsedArgs any
-								if err := json.Unmarshal([]byte(argsStr), &parsedArgs); err != nil || parsedArgs == nil {
+								if err := UnmarshalJSONPreserveNumbers([]byte(argsStr), &parsedArgs); err != nil || parsedArgs == nil {
 									parsedArgs = map[string]any{}
 								}
 								contentBlocks = append(contentBlocks, map[string]any{

@@ -51,8 +51,26 @@ func ShouldRefresh(conn *model.ProviderConnection) bool {
 	if err != nil {
 		return false
 	}
+	remaining := time.Until(expiresAt)
+	if remaining <= 0 {
+		// Expired tokens always refresh immediately.
+		return true
+	}
 	lead := GetRefreshLead(conn.Provider)
-	return time.Until(expiresAt) < lead
+	if remaining >= lead {
+		return false
+	}
+	// Proportional backoff guard: if a previous refresh returned an unexpired token
+	// still inside the proactive lead window (e.g. a short-tailed session), defer until
+	// nextRefreshAfter to avoid hot-looping refresh storms on every request.
+	if conn.Data.ProviderSpecificData != nil {
+		if raw, ok := conn.Data.ProviderSpecificData["nextRefreshAfter"].(string); ok && raw != "" {
+			if nextAfter, err := time.Parse(time.RFC3339, raw); err == nil && time.Now().Before(nextAfter) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // RefreshResult holds the outcome of a token refresh.
@@ -526,7 +544,26 @@ func ApplyRefreshResult(conn *model.ProviderConnection, result *RefreshResult) {
 	conn.Data.AccessToken = result.AccessToken
 	conn.Data.RefreshToken = result.RefreshToken
 	if result.ExpiresIn > 0 {
-		conn.Data.ExpiresAt = time.Now().Add(time.Duration(result.ExpiresIn) * time.Second).UTC().Format(time.RFC3339)
+		now := time.Now()
+		ttl := time.Duration(result.ExpiresIn) * time.Second
+		expiresAt := now.Add(ttl)
+		conn.Data.ExpiresAt = expiresAt.UTC().Format(time.RFC3339)
+		lead := GetRefreshLead(conn.Provider)
+		if ttl < lead {
+			// Upstream returned a token whose full TTL is inside our proactive lead window;
+			// wait half its remaining lifetime (min 30s, clamped before expiry) before
+			// proactively refreshing again.
+			backoff := max(ttl/2, 30*time.Second)
+			if ttl > 30*time.Second && backoff > ttl-15*time.Second {
+				backoff = ttl - 15*time.Second
+			}
+			if conn.Data.ProviderSpecificData == nil {
+				conn.Data.ProviderSpecificData = make(map[string]any)
+			}
+			conn.Data.ProviderSpecificData["nextRefreshAfter"] = now.Add(backoff).UTC().Format(time.RFC3339)
+		} else if conn.Data.ProviderSpecificData != nil {
+			delete(conn.Data.ProviderSpecificData, "nextRefreshAfter")
+		}
 	}
 	// Merge extra data into ProviderSpecificData.
 	if result.Extra != nil {

@@ -386,6 +386,7 @@ func openAIToClaude(model string, body map[string]any, stream bool) (map[string]
 
 	// Cap cache_control markers at 4 to comply with Anthropic strict budget
 	trimClaudeCacheControl(result)
+	SanitizeClaude56Request(result, model)
 
 	return result, nil
 }
@@ -764,7 +765,7 @@ func convertMessageToClaude(msg map[string]any) map[string]any {
 			input := map[string]any{}
 			if args, ok := fn["arguments"].(string); ok && strings.TrimSpace(args) != "" {
 				var parsed map[string]any
-				if err := json.Unmarshal([]byte(args), &parsed); err == nil && parsed != nil {
+				if err := UnmarshalJSONPreserveNumbers([]byte(args), &parsed); err == nil && parsed != nil {
 					input = parsed
 				}
 			} else if argsMap, ok := fn["arguments"].(map[string]any); ok && argsMap != nil {
@@ -1263,7 +1264,11 @@ func BuildGeminiThinkingConfig(model, effort string) map[string]any {
 	if isGeminiThinkingLevelModel(model) {
 		switch e {
 		case "minimal":
-			return map[string]any{"thinkingLevel": "MINIMAL", "includeThoughts": true}
+			// Only gemini-helium accepts MINIMAL; gemini-4-neon / gemini-4-hydrogen reject MINIMAL with 400.
+			if isGeminiHeliumModel(model) {
+				return map[string]any{"thinkingLevel": "MINIMAL", "includeThoughts": true}
+			}
+			return map[string]any{"thinkingLevel": "LOW", "includeThoughts": true}
 		case "low":
 			return map[string]any{"thinkingLevel": "LOW", "includeThoughts": true}
 		case "medium", "adaptive":
@@ -1300,7 +1305,11 @@ func BuildGeminiThinkingConfig(model, effort string) map[string]any {
 
 func isGeminiThinkingLevelModel(model string) bool {
 	m := strings.ToLower(strings.TrimSpace(model))
-	return isGemini4Model(m) || strings.Contains(m, "gemini-helium")
+	return isGemini4Model(m) || isGeminiHeliumModel(m)
+}
+
+func isGeminiHeliumModel(model string) bool {
+	return strings.Contains(strings.ToLower(strings.TrimSpace(model)), "gemini-helium")
 }
 
 func isGemini4Model(model string) bool {
@@ -1309,6 +1318,45 @@ func isGemini4Model(model string) bool {
 		m = m[slash+1:]
 	}
 	return strings.HasPrefix(m, "gemini-4") || strings.Contains(m, "/gemini-4")
+}
+
+// SanitizeClaude56Request adapts Anthropic Messages request payloads for Claude 5.6
+// (claude-opus-5-6 / claude-sonnet-5-6) breaking constraints:
+//  1. thinking.type "between_tools" returns 400 on Claude 5.6 -> convert to "adaptive".
+//  2. Nonstandard "nullable: true" in tool input_schema returns 400 -> normalize to type union.
+func SanitizeClaude56Request(body map[string]any, model string) {
+	if body == nil {
+		return
+	}
+	m := strings.ToLower(strings.TrimSpace(model))
+	is56 := strings.Contains(m, "opus-5-6") || strings.Contains(m, "opus-5.6") ||
+		strings.Contains(m, "sonnet-5-6") || strings.Contains(m, "sonnet-5.6")
+	if !is56 {
+		return
+	}
+	if th, ok := body["thinking"].(map[string]any); ok {
+		if t, _ := th["type"].(string); strings.EqualFold(strings.TrimSpace(t), "between_tools") {
+			th["type"] = "adaptive"
+			// Adaptive thinking on Claude 5.6 rejects budget_tokens with HTTP 400.
+			delete(th, "budget_tokens")
+		}
+	}
+	if tools, ok := body["tools"].([]any); ok {
+		for _, raw := range tools {
+			if tm, ok := raw.(map[string]any); ok {
+				if schema, ok := tm["input_schema"].(map[string]any); ok {
+					NormalizeClaudeToolSchema(schema)
+				}
+			}
+		}
+	}
+	if oc, ok := body["output_config"].(map[string]any); ok {
+		if format, ok := oc["format"].(map[string]any); ok {
+			if schema, ok := format["schema"].(map[string]any); ok {
+				sanitizeClaudeSchemaNullable(schema, 0)
+			}
+		}
+	}
 }
 
 func moveFunctionResponsesLastInAny(parts []any) []any {
@@ -1525,7 +1573,7 @@ func claudeToOpenAI(data []byte, model string) ([]byte, error) {
 		openAIResp["usage"] = claudeUsageToOpenAI(usage)
 	}
 
-	return json.Marshal(openAIResp)
+	return MarshalJSONNoEscape(openAIResp)
 }
 
 // --- Gemini → OpenAI response ---
@@ -1948,7 +1996,7 @@ func claudeStopToOpenAI(reason string) string {
 		return "tool_calls"
 	case "max_tokens":
 		return "length"
-	case "refusal":
+	case "refusal", "schema_enforcement_failed":
 		return "content_filter"
 	default:
 		return "stop"
